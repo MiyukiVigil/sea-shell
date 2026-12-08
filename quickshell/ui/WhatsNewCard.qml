@@ -17,7 +17,7 @@ Rectangle {
     property string mono: "JetBrains Mono"
     property real controlRadius: 7
     property real rounding: 20
-    property string version: "7.1"
+    property string version: "9.0"
     signal finished()
     width: 620
     implicitHeight: contents.implicitHeight + 56
@@ -59,12 +59,12 @@ Rectangle {
                 spacing: 0
                 Repeater {
                     model: [
-                        {icon:"space_dashboard", title:"A new dashboard", line:"Redesigned, and it opens the moment you press Super D."},
-                        {icon:"screenshot_region", title:"Screenshots and recording", line:"A capture bar, a tidier editor and a recorder that opens at once."},
-                        {icon:"widgets", title:"Four new widgets", line:"Network, notifications, photos and a quote a day, with guides that line them up as you drag."},
-                        {icon:"lock_clock", title:"The lock screen at a glance", line:"The weather and your next events sit under the clock."},
-                        {icon:"devices", title:"A layout for each set of displays", line:"Dock or undock and your widgets, dock and bar come back as they were there."},
-                        {icon:"palette", title:"One look throughout", line:"Shortcuts, the dock, Files, password prompts and the welcome tour now match Settings."}
+                        {icon:"folder", title:"sea-files 9.0 rework", line:"Tok v2 styling, Command Palette (Ctrl+K), embedded terminal (F4), Git chips, Smart Folders, Quick Look Diff and split-pane transfers."},
+                        {icon:"auto_awesome", title:"Navigator AI Sidebar & Sea Lens", line:"Slide-over Ollama, Gemini and Claude assistant with desktop actions, plus selection-aware Sea Lens, Portholes and Tide Marks."},
+                        {icon:"phonelink", title:"sea-link, sea-relay & Phone Link", line:"End-to-end encrypted multi-device sync over Cloudflare Durable Objects, dynamic Android Control Deck and low-latency screen casting."},
+                        {icon:"tsunami", title:"Tide Pill, Buoys & Privacy Guard", line:"Unified Live Activities bar pill for recordings, long commands, Focus Reef timers and automatic Screen-Share Privacy Guard."},
+                        {icon:"shield", title:"Sea Guard & Focus Reef", line:"Native focus enforcement daemon with browser extension, shared multi-device limits and Pomodoro soundscapes."},
+                        {icon:"graphic_eq", title:"Music Studio, Concert & StandBy", line:"Offline coastal soundscape mixer, 6-band PipeWire EQ, full-screen Concert visualizer, StandBy desk clock, Sea Companion and Sea Arcade."}
                     ]
                     delegate: ColumnLayout {
                         required property var modelData
