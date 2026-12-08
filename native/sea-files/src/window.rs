@@ -7,7 +7,7 @@ use crate::root;
 use crate::archive::{self, Item, Problem};
 use crate::ops::{self, Choice, Job, Undo};
 use crate::trash;
-use crate::{bookmarks, duplicates, icons, prefs, preview, prefs_window, recent, resident, stars, tags, thumb_cache};
+use crate::{bookmarks, diff_compare, duplicates, git_status, icons, palette, prefs, preview, prefs_window, recent, resident, smart_folders, stars, tags, terminal, thumb_cache};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -28,8 +28,8 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("win.delete-permanently", &["<Shift>Delete"]),
     ("win.close", &["<Control>w"]),
     ("win.new-tab", &["<Control>t"]),
-    ("win.next-tab", &["<Control>Tab"]),
-    ("win.prev-tab", &["<Control><Shift>Tab"]),
+    ("win.next-tab", &["<Control>Tab", "<Control>Page_Down"]),
+    ("win.prev-tab", &["<Control><Shift>Tab", "<Control>Page_Up"]),
     ("win.split", &["F3"]),
     ("win.cut", &["<Control>x"]),
     ("win.copy", &["<Control>c"]),
@@ -40,11 +40,11 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("win.view-grid", &["<Control>1"]),
     ("win.view-list", &["<Control>2"]),
     ("win.toggle-preview", &["<Alt>p"]),
-    ("win.toggle-hidden", &["<Control>h"]),
-    ("win.refresh", &["F5"]),
+    ("win.toggle-hidden", &["<Control>h", "<Control>period"]),
+    ("win.refresh", &["F5", "<Control>r"]),
     ("win.back", &["<Alt>Left"]),
     ("win.forward", &["<Alt>Right"]),
-    ("win.up", &["<Alt>Up", "BackSpace"]),
+    ("win.up", &["<Alt>Up"]),
     ("win.go-home", &["<Alt>Home"]),
     ("win.edit-path", &["<Control>l"]),
     ("win.find", &["<Control>f"]),
@@ -53,7 +53,119 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("win.duplicate", &["<Control>d"]),
     ("win.copy-path", &["<Control><Shift>c"]),
     ("win.new-file", &["<Control><Alt>n"]),
+    ("win.palette", &["<Control>k"]),
+    ("win.toggle-terminal", &["F4"]),
+    ("win.toggle-filter", &["<Control>i"]),
+    ("win.connect-server", &["<Control><Shift>l"]),
+    ("win.copy-to-other", &["<Shift>F5"]),
+    ("win.move-to-other", &["F6"]),
+    ("win.compare", &["<Control><Shift>d"]),
 ];
+
+fn fire_buoy(cmd: &str, id: &str, label: &str, pct: &str) {
+    let args: Vec<String> = match cmd {
+        "start" => vec!["-c".into(), "sea-shell".into(), "ipc".into(), "call".into(), "buoy".into(), "start".into(), id.into(), label.into(), "sea-files".into()],
+        "update" => vec!["-c".into(), "sea-shell".into(), "ipc".into(), "call".into(), "buoy".into(), "update".into(), id.into(), label.into(), pct.into()],
+        _ => vec!["-c".into(), "sea-shell".into(), "ipc".into(), "call".into(), "buoy".into(), "done".into(), id.into(), label.into(), pct.into()],
+    };
+    let _ = std::process::Command::new("qs")
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+// ---------- Sea Phone (sea-phoned) native ecosystem bridge ----------
+fn sea_phone_sock() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"));
+    base.join("sea-phone.sock")
+}
+
+fn sea_phone_cmd(cmd: serde_json::Value, timeout_ms: u64) -> Option<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let mut s = UnixStream::connect(sea_phone_sock()).ok()?;
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+    let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+    let line = format!("{cmd}\n");
+    s.write_all(line.as_bytes()).ok()?;
+    let mut out = String::new();
+    BufReader::new(s).read_line(&mut out).ok()?;
+    serde_json::from_str(&out).ok()
+}
+
+/// Returns `(device_id, display_name, battery_pct, is_charging)` for the first reachable phone.
+fn connected_phone() -> Option<(String, String, i32, bool)> {
+    let resp = sea_phone_cmd(serde_json::json!({"cmd": "status"}), 140)?;
+    if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let devs = resp.get("data")?.get("devices")?.as_array()?;
+    for d in devs {
+        if d.get("is_reachable").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let id = d.get("id")?.as_str()?.to_string();
+            let name = d.get("name").and_then(|v| v.as_str()).unwrap_or("Phone").to_string();
+            let charge = d.get("charge").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let charging = d.get("is_charging").and_then(|v| v.as_bool()).unwrap_or(false);
+            return Some((id, name, charge, charging));
+        }
+    }
+    None
+}
+
+fn send_paths_to_phone(device_id: String, paths: Vec<PathBuf>) -> usize {
+    let mut sent = 0usize;
+    for p in paths {
+        if p.is_file() {
+            let resp = sea_phone_cmd(
+                serde_json::json!({
+                    "cmd": "send_file",
+                    "device_id": device_id,
+                    "path": p.to_string_lossy(),
+                }),
+                60_000,
+            );
+            if resp.and_then(|r| r.get("ok").and_then(|v| v.as_bool())).unwrap_or(false) {
+                sent += 1;
+            }
+        }
+    }
+    sent
+}
+
+/// Extract dropped filesystem paths from GTK4 FileList, single gio::File, or text/uri-list.
+fn extract_drop_paths(value: &glib::Value) -> Vec<PathBuf> {
+    if let Ok(list) = value.get::<gdk::FileList>() {
+        return list.files().iter().filter_map(|f| f.path()).collect();
+    }
+    if let Ok(file) = value.get::<gio::File>() {
+        return file.path().into_iter().collect();
+    }
+    if let Ok(raw) = value.get::<String>() {
+        return raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| gio::File::for_uri(l).path())
+            .collect();
+    }
+    Vec::new()
+}
+
+fn multi_drop_target() -> gtk::DropTarget {
+    let target = gtk::DropTarget::builder()
+        .actions(gdk::DragAction::COPY | gdk::DragAction::MOVE)
+        .build();
+    target.set_types(&[
+        gdk::FileList::static_type(),
+        gio::File::static_type(),
+        String::static_type(),
+    ]);
+    target
+}
 
 fn trace() -> bool {
     std::env::var_os("SEA_FILES_TRACE").is_some()
@@ -74,10 +186,24 @@ thread_local! {
     pub(crate) static REDO: RefCell<Vec<Undo>> = const { RefCell::new(Vec::new()) };
     pub(crate) static WINS: RefCell<Vec<std::rc::Weak<Win>>> = const { RefCell::new(Vec::new()) };
     pub(crate) static OWN_DRAG: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static DIR_SIZES: RefCell<HashMap<PathBuf, u64>> = RefCell::new(HashMap::new());
 }
 
 const THUMB_WORKERS: usize = 3;
-const THUMB_CACHE: usize = 600;
+const THUMB_CACHE: usize = 64;
+
+#[cfg(target_env = "gnu")]
+fn trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(target_env = "gnu"))]
+fn trim_heap() {}
 
 struct ThumbJob {
     path: PathBuf,
@@ -114,7 +240,12 @@ impl Thumbs {
         }
         if let Some(pixels) = thumb_cache::load(path) {
             let tex = pixels.texture();
-            self.cache.borrow_mut().insert(path.to_path_buf(), tex.clone());
+            let mut cache = self.cache.borrow_mut();
+            if cache.len() >= THUMB_CACHE {
+                cache.clear();
+            }
+            cache.insert(path.to_path_buf(), tex.clone());
+            drop(cache);
             thumb.set_paintable(Some(&tex));
             stack.set_visible_child_name("thumb");
             return;
@@ -126,6 +257,11 @@ impl Thumbs {
             wanted,
         });
         self.pump();
+    }
+
+    fn clear(&self) {
+        self.queue.borrow_mut().clear();
+        self.cache.borrow_mut().clear();
     }
 
     fn still_wanted(thumb: &gtk::Image, wanted: u64) -> bool {
@@ -187,6 +323,8 @@ pub(crate) struct Shell {
     places: RefCell<Vec<(PathBuf, gtk::Widget)>>,
     favourites: gtk::ListBox,
     fav_paths: RefCell<Vec<PathBuf>>,
+    smart: gtk::ListBox,
+    smart_kinds: RefCell<Vec<smart_folders::SmartKind>>,
     tags: gtk::ListBox,
     tag_names: RefCell<Vec<String>>,
     locations: gtk::ListBox,
@@ -237,8 +375,14 @@ pub(crate) struct Win {
     in_recent: Cell<bool>,
     in_starred: Cell<bool>,
     in_tag: Cell<bool>,
+    in_smart: Cell<bool>,
     dupe_alive: RefCell<Option<Arc<AtomicBool>>>,
     jobs: gtk::Box,
+    filter_bar: gtk::Box,
+    filter_entry: gtk::Entry,
+    filter_kind: Cell<smart_folders::FilterKind>,
+    git_pill: gtk::Label,
+    term_drawer: Rc<terminal::TerminalDrawer>,
     inside: RefCell<Option<(PathBuf, String)>>,
     listings: RefCell<HashMap<PathBuf, Arc<Vec<Item>>>>,
     passwords: RefCell<HashMap<PathBuf, String>>,
@@ -267,6 +411,10 @@ pub(crate) struct Win {
 pub(crate) fn sym(glyph: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(glyph));
     label.add_css_class("sym");
+    label.set_halign(gtk::Align::Center);
+    label.set_valign(gtk::Align::Center);
+    label.set_xalign(0.5);
+    label.set_yalign(0.5);
     label
 }
 
@@ -394,6 +542,16 @@ impl Win {
         self.in_starred.set(in_starred);
         let in_tag = tags::is_view(&to);
         self.in_tag.set(in_tag);
+        let in_smart = smart_folders::is_view(&to);
+        self.in_smart.set(in_smart);
+        self.filter_entry.set_text("");
+        self.filter_kind.set(smart_folders::FilterKind::All);
+        if !in_trash && !in_recent && !in_starred && !in_tag && !in_smart && inside.is_none() {
+            self.term_drawer.set_cwd(&to);
+            self.refresh_git(&to);
+        } else {
+            self.git_pill.set_visible(false);
+        }
         if let Some(where_col) = self.columns.borrow().get("where") {
             where_col.set_visible(in_trash);
         }
@@ -418,7 +576,7 @@ impl Win {
             } }
         }
         for b in self.write_btns.borrow().iter() {
-            b.set_sensitive((inside.is_none() || self.editing().is_some()) && !in_trash && !in_recent && !in_starred && !in_tag);
+            b.set_sensitive((inside.is_none() || self.editing().is_some()) && !in_trash && !in_recent && !in_starred && !in_tag && !in_smart);
         }
         let view = prefs::folder_view(&to.to_string_lossy()).unwrap_or_else(|| prefs::str_of("defaultView", "grid"));
         self.views.set_visible_child_name(if view == "list" { "list" } else { "grid" });
@@ -427,8 +585,8 @@ impl Win {
         self.rebuild_crumbs();
         self.back_btn.set_sensitive(!self.back.borrow().is_empty());
         self.forward_btn.set_sensitive(!self.forward.borrow().is_empty());
-        self.up_btn.set_sensitive(to.parent().is_some() && !in_tag && !in_starred && !in_recent && !in_trash);
-        if inside.is_some() || in_trash || in_recent || in_starred || in_tag {
+        self.up_btn.set_sensitive(to.parent().is_some() && !in_tag && !in_starred && !in_recent && !in_trash && !in_smart);
+        if inside.is_some() || in_trash || in_recent || in_starred || in_tag || in_smart {
             *self.monitor.borrow_mut() = None;
         } else {
             self.watch(&to);
@@ -476,6 +634,9 @@ impl Win {
         }
         if tags::is_view(at.as_path()) {
             return tags::name_of_view(at.as_path()).unwrap_or_else(|| "Tags".to_string());
+        }
+        if let Some(lbl) = smart_folders::title(at.as_path()) {
+            return lbl.to_string();
         }
         if *at == glib::home_dir() {
             return "Home".to_string();
@@ -530,6 +691,10 @@ impl Win {
         }
         if tags::is_view(&*self.cwd.borrow()) {
             self.reload_tag(token);
+            return;
+        }
+        if let Some(kind) = smart_folders::SmartKind::from_path(&*self.cwd.borrow()) {
+            self.reload_smart(kind, token);
             return;
         }
         let (dir, hidden, query, deep) = (
@@ -880,6 +1045,215 @@ impl Win {
         });
     }
 
+    fn reload_smart(self: &Rc<Self>, kind: smart_folders::SmartKind, token: u64) {
+        let home = glib::home_dir();
+        let started = Instant::now();
+        let weak = Rc::downgrade(self);
+        self.status.set_text("Scanning smart view…");
+        glib::spawn_future_local(async move {
+            let rows = gio::spawn_blocking(move || smart_folders::entries(kind, &home)).await.unwrap_or_default();
+            let Some(this) = weak.upgrade() else { return };
+            if this.scan_token.get() != token {
+                return;
+            }
+            this.apply(rows, started);
+        });
+    }
+
+    fn refresh_git(self: &Rc<Self>, dir: &Path) {
+        let dir = dir.to_path_buf();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let state = gio::spawn_blocking(move || git_status::probe(&dir)).await.ok().flatten();
+            let Some(this) = weak.upgrade() else { return };
+            match state {
+                Some(st) if !st.branch.is_empty() => {
+                    let text = if st.dirty_count > 0 {
+                        format!("⎇ {} · {}*", st.branch, st.dirty_count)
+                    } else {
+                        format!("⎇ {}", st.branch)
+                    };
+                    this.git_pill.set_text(&text);
+                    if st.dirty_count > 0 {
+                        this.git_pill.add_css_class("dirty");
+                    } else {
+                        this.git_pill.remove_css_class("dirty");
+                    }
+                    this.git_pill.set_tooltip_text(Some(&format!(
+                        "Git repository: {}\nBranch: {}\nUncommitted changes: {}",
+                        st.root.display(),
+                        st.branch,
+                        st.dirty_count
+                    )));
+                    this.git_pill.set_visible(true);
+                }
+                _ => this.git_pill.set_visible(false),
+            }
+        });
+    }
+
+    fn compare_selected(self: &Rc<Self>) {
+        let files: Vec<PathBuf> = self
+            .selected_entries()
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| e.path)
+            .collect();
+        if files.len() != 2 {
+            self.status.set_text("Select exactly 2 files to compare.");
+            return;
+        }
+        diff_compare::open_compare(self.window.upcast_ref(), &files[0], &files[1]);
+    }
+
+    fn transfer_to_other_pane(self: &Rc<Self>, mode: Mode) {
+        let Some(shell) = self.shell.upgrade() else { return };
+        let Some(other) = shell.other_win(self) else {
+            self.status.set_text("Open Split View (F3) to transfer to the other pane.");
+            return;
+        };
+        let paths = self.selected();
+        if paths.is_empty() {
+            self.status.set_text("Select items first.");
+            return;
+        }
+        let dest = other.cwd.borrow().clone();
+        if !dest.is_dir() {
+            self.status.set_text("Other pane isn't a writable folder.");
+            return;
+        }
+        self.transfer(paths, dest, mode);
+    }
+
+    fn stage_dropshelf(self: &Rc<Self>) {
+        let paths = self.selected();
+        if paths.is_empty() {
+            return;
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let script = PathBuf::from(&home).join(".config/quickshell/sea-shell/sea-dropzone.py");
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(&script).arg("add");
+        for p in &paths {
+            cmd.arg(p);
+        }
+        let _ = cmd.spawn();
+        let _ = std::process::Command::new("qs")
+            .args(["-c", "sea-shell", "ipc", "call", "dropzone", "open"])
+            .spawn();
+        self.status.set_text(&format!("Staged {} item(s) to Drop Shelf.", paths.len()));
+    }
+
+    fn share_qr(self: &Rc<Self>) {
+        let Some(first) = self.selected().into_iter().next() else {
+            self.status.set_text("Select a file to share via LAN QR.");
+            return;
+        };
+        let home = std::env::var("HOME").unwrap_or_default();
+        let script = PathBuf::from(&home).join(".config/quickshell/sea-shell/sea-dropzone.py");
+        let _ = std::process::Command::new("python3")
+            .arg(&script)
+            .args(["add", &first.to_string_lossy()])
+            .status();
+        let _ = std::process::Command::new("qs")
+            .args(["-c", "sea-shell", "ipc", "call", "dropzone", "open"])
+            .spawn();
+        self.status.set_text("Opened Drop Shelf for LAN QR share.");
+    }
+
+    fn set_wallpaper(self: &Rc<Self>) {
+        let Some(first) = self.selected_entries().into_iter().find(|e| !e.is_dir && diff_compare::is_image(&e.path)) else {
+            self.status.set_text("Select an image file to set as wallpaper.");
+            return;
+        };
+        let home = std::env::var("HOME").unwrap_or_default();
+        let script = PathBuf::from(&home).join(".config/quickshell/sea-shell/sea-wallpaper-set.sh");
+        let _ = std::process::Command::new("sh")
+            .arg(&script)
+            .arg(&first.path)
+            .spawn();
+        self.status.set_text(&format!("Applying wallpaper: {}", first.name));
+    }
+
+    fn connect_server(self: &Rc<Self>) {
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .title("Connect to Server")
+            .default_width(460)
+            .build();
+        dialog.add_css_class("sea");
+        dialog.add_css_class("dialog");
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        body.add_css_class("dialog-body");
+        let title = gtk::Label::builder().label("Connect to Network Location (GVFS)").xalign(0.0).build();
+        title.add_css_class("dialog-title");
+        let hint = gtk::Label::builder()
+            .label("Supports sftp://, smb://, ftp://, davs://, mtp:// — mounts appear in Locations.")
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        hint.add_css_class("dim");
+        let entry = gtk::Entry::builder()
+            .placeholder_text("sftp://user@host/path  or  smb://server/share")
+            .hexpand(true)
+            .build();
+        let row = gtk::Box::builder().spacing(8).halign(gtk::Align::End).build();
+        let cancel = gtk::Button::with_label("Cancel");
+        cancel.add_css_class("plain");
+        let go = gtk::Button::with_label("Connect");
+        go.add_css_class("accent");
+        row.append(&cancel);
+        row.append(&go);
+        body.append(&title);
+        body.append(&hint);
+        body.append(&entry);
+        body.append(&row);
+        dialog.set_child(Some(&body));
+
+        let d_c = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d_c.upgrade() { d.close(); }
+        });
+
+        let do_mount = {
+            let weak = Rc::downgrade(self);
+            let entry = entry.clone();
+            let d_weak = dialog.downgrade();
+            Rc::new(move || {
+                let uri = entry.text().trim().to_string();
+                if uri.is_empty() { return; }
+                let Some(this) = weak.upgrade() else { return };
+                if let Some(d) = d_weak.upgrade() { d.close(); }
+                this.status.set_text(&format!("Connecting to {uri}…"));
+                let file = gio::File::for_uri(&uri);
+                let op = gtk::MountOperation::new(Some(&this.window));
+                let w = this.clone();
+                let f2 = file.clone();
+                file.mount_enclosing_volume(gio::MountMountFlags::NONE, Some(&op), gio::Cancellable::NONE, move |res| {
+                    match res {
+                        Ok(()) => {
+                            if let Some(p) = f2.path() {
+                                w.navigate(p, true);
+                                w.status.set_text("Connected.");
+                            } else {
+                                w.status.set_text("Mounted — check Locations in the sidebar.");
+                            }
+                        }
+                        Err(e) => w.status.set_text(&format!("Connection failed: {e}")),
+                    }
+                });
+            })
+        };
+        let m1 = do_mount.clone();
+        go.connect_clicked(move |_| m1());
+        let m2 = do_mount.clone();
+        entry.connect_activate(move |_| m2());
+
+        dialog.present();
+        entry.grab_focus();
+    }
+
     fn restore(self: &Rc<Self>) {
         let files = self.selected();
         let weak = Rc::downgrade(self);
@@ -930,6 +1304,9 @@ impl Win {
 
     /// Shift+Delete. Skips the Trash, says so first, and focuses Keep so a stray Enter is harmless.
     fn delete_permanently(self: &Rc<Self>) {
+        if self.text_focus().is_some() {
+            return;
+        }
         if let Some((zip, _)) = self.editing() {
             let wanted = self.selected_inner();
             if wanted.is_empty() {
@@ -1273,6 +1650,19 @@ impl Win {
         let count = self.selected_count();
         if count == 0 {
             return;
+        }
+        // Selecting 2 regular files and hitting Space launches side-by-side Diff or Image Wipe-Compare!
+        if count == 2 {
+            let files: Vec<PathBuf> = self
+                .selected_entries()
+                .into_iter()
+                .filter(|e| !e.is_dir)
+                .map(|e| e.path)
+                .collect();
+            if files.len() == 2 {
+                diff_compare::open_compare(self.window.upcast_ref(), &files[0], &files[1]);
+                return;
+            }
         }
         // Quick Look is the loud one. The pane goes quiet so one file can't play twice.
         self.pane.stop();
@@ -1773,16 +2163,36 @@ impl Win {
     }
 
     fn share_kdeconnect(self: &Rc<Self>) {
-        let paths = self.selected();
+        let paths: Vec<PathBuf> = self.selected().into_iter().filter(|p| p.is_file()).collect();
         if paths.is_empty() {
+            self.status.set_text("Select one or more files to send to your phone.");
             return;
         }
-        let mut cmd = std::process::Command::new("kdeconnect-cli");
-        cmd.arg("--share").args(paths.iter().map(|p| p.as_os_str()));
-        match cmd.spawn() {
-            Ok(_) => self.status.set_text("Sent to KDE Connect…"),
-            Err(e) => self.status.set_text(&format!("KDE Connect is not available: {e}")),
-        }
+        let Some((dev_id, dev_name, _, _)) = connected_phone() else {
+            self.status.set_text("No Sea Phone connected — open Sea Phone on your device.");
+            return;
+        };
+        let count = paths.len();
+        let label = if count == 1 {
+            paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into())
+        } else {
+            format!("{count} files")
+        };
+        self.status.set_text(&format!("Sending {label} to {dev_name}…"));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let dev_name2 = dev_name.clone();
+            let sent = gio::spawn_blocking(move || send_paths_to_phone(dev_id, paths))
+                .await
+                .unwrap_or(0);
+            if let Some(this) = weak.upgrade() {
+                if sent > 0 {
+                    this.status.set_text(&format!("Sent {sent} file{} to {dev_name2}", if sent == 1 { "" } else { "s" }));
+                } else {
+                    this.status.set_text(&format!("Failed to send to {dev_name2}"));
+                }
+            }
+        });
     }
 
     fn terminal(&self) {
@@ -2039,6 +2449,79 @@ impl Win {
         if target.exists() && !self.in_trash.get() && !self.in_tag.get() {
             self.permission_editor(&window, &grid, &target, is_dir, rows.len() as i32 + 1, mode_bits);
         }
+        // Async SHA-256 & MD5 checksum verifier for regular files (Dolphin-grade Properties).
+        if !is_dir && target.is_file() {
+            let base_row = rows.len() as i32 + 6;
+            let sha_val = gtk::Label::builder().label("Computing…").xalign(0.0).selectable(true).ellipsize(gtk::pango::EllipsizeMode::Middle).max_width_chars(34).build();
+            sha_val.add_css_class("mono");
+            sha_val.add_css_class("small");
+            let sha_k = gtk::Label::builder().label("SHA-256").xalign(1.0).build();
+            sha_k.add_css_class("dim");
+            grid.attach(&sha_k, 0, base_row, 1, 1);
+            grid.attach(&sha_val, 1, base_row, 1, 1);
+
+            let ver_k = gtk::Label::builder().label("Verify").xalign(1.0).build();
+            ver_k.add_css_class("dim");
+            let ver_box = gtk::Box::builder().spacing(6).build();
+            let ver_in = gtk::Entry::builder().placeholder_text("Paste expected SHA-256 or MD5…").hexpand(true).build();
+            let ver_badge = gtk::Label::builder().visible(false).build();
+            ver_box.append(&ver_in);
+            ver_box.append(&ver_badge);
+            grid.attach(&ver_k, 0, base_row + 1, 1, 1);
+            grid.attach(&ver_box, 1, base_row + 1, 1, 1);
+
+            let computed: Rc<RefCell<(String, String)>> = Rc::new(RefCell::new((String::new(), String::new())));
+            let c_check = computed.clone();
+            let b_check = ver_badge.clone();
+            let check_fn = Rc::new(move |raw: &str| {
+                let want = raw.trim().to_ascii_lowercase();
+                if want.is_empty() {
+                    b_check.set_visible(false);
+                    return;
+                }
+                let (sha, md5s) = c_check.borrow().clone();
+                if sha.is_empty() {
+                    return;
+                }
+                let ok = want == sha || want == md5s;
+                b_check.set_text(if ok { "Match" } else { "Mismatch" });
+                b_check.remove_css_class(if ok { "hash-bad" } else { "hash-ok" });
+                b_check.add_css_class(if ok { "hash-ok" } else { "hash-bad" });
+                b_check.set_visible(true);
+            });
+            let cf1 = check_fn.clone();
+            ver_in.connect_changed(move |e| cf1(&e.text()));
+
+            let hash_path = target.clone();
+            let sha_lbl = sha_val.clone();
+            let ver_in_ref = ver_in.clone();
+            glib::spawn_future_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    let sha = std::process::Command::new("sha256sum")
+                        .arg(&hash_path)
+                        .output()
+                        .ok()
+                        .and_then(|o| String::from_utf8(o.stdout).ok())
+                        .and_then(|s| s.split_whitespace().next().map(|x| x.to_ascii_lowercase()))
+                        .unwrap_or_default();
+                    let md5s = std::fs::read(&hash_path)
+                        .ok()
+                        .map(|bytes| format!("{:x}", md5::compute(bytes)))
+                        .unwrap_or_default();
+                    (sha, md5s)
+                })
+                .await
+                .unwrap_or_default();
+                if !res.0.is_empty() {
+                    sha_lbl.set_text(&res.0);
+                    sha_lbl.set_tooltip_text(Some(&format!("SHA-256: {}\nMD5: {}", res.0, res.1)));
+                    *computed.borrow_mut() = res;
+                    check_fn(&ver_in_ref.text());
+                } else {
+                    sha_lbl.set_text("Unavailable");
+                }
+            });
+        }
         window.present();
         // Otherwise the first value gets the keyboard and shows up selected.
         gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
@@ -2249,16 +2732,39 @@ impl Win {
                 }
             }
             top.push(item("Quick Look", "win.quick-look", Some("space")));
+            if picked.len() == 2 && picked.iter().all(|e| !e.is_dir) {
+                top.push(item("Compare Files (Diff / Wipe)…", "win.compare", Some("<Control><Shift>d")));
+            }
             menu.append_section(None, &section(top));
-            menu.append_section(None, &section(vec![
+            let mut clip_sec = vec![
                 item("Cut", "win.cut", Some("<Control>x")),
                 item("Copy", "win.copy", Some("<Control>c")),
                 item("Copy Path", "win.copy-path", Some("<Control><Shift>c")),
                 item("Paste", "win.paste", Some("<Control>v")),
-            ]));
+            ];
+            if self.shell.upgrade().and_then(|s| s.other_win(self)).is_some() {
+                clip_sec.push(item("Copy to Other Pane", "win.copy-to-other", Some("<Shift>F5")));
+                clip_sec.push(item("Move to Other Pane", "win.move-to-other", Some("F6")));
+            }
+            menu.append_section(None, &section(clip_sec));
             let mut change = vec![item("Rename", "win.rename", Some("F2")), item("Duplicate", "win.duplicate", Some("<Control>d"))];
+            if picked.len() > 1 {
+                change.insert(1, item("Batch Rename…", "win.batch-rename", None));
+            }
+            if picked.iter().any(|e| !e.is_dir && crate::exif_strip::is_supported(&e.path)) {
+                change.push(item("Strip EXIF / GPS Metadata", "win.strip-exif", None));
+            }
+            if picked.iter().any(|e| e.is_dir) {
+                change.push(item("Calculate Folder Sizes", "win.calc-folder-sizes", None));
+                let tint_menu = gio::Menu::new();
+                for (k, lbl, _) in crate::folder_prefs::TINTS {
+                    tint_menu.append(Some(lbl), Some(&format!("win.folder-tint('{k}')")));
+                }
+                let tint_sub = gio::MenuItem::new_submenu(Some("Folder Color"), &tint_menu);
+                change.push(tint_sub);
+            }
             if picked.iter().any(|e| preview::is_archive(&e.name)) {
-                change.push(item("Extract Here", "win.extract", None));
+                change.push(item("Extract Here (Smart)", "win.extract", None));
                 change.push(item("Extract To…", "win.extract-to", None));
             }
             change.push(item("Compress to ZIP", "win.compress", None));
@@ -2290,7 +2796,18 @@ impl Win {
                     "Add Star"
                 };
                 last.push(item(label, "win.toggle-star", None));
-                last.push(item("Share via KDE Connect", "win.kdeconnect", None));
+                let phone_label = match connected_phone() {
+                    Some((_, name, _, _)) => format!("Send to {name} (Sea Phone)"),
+                    None => "Send to Phone (Sea Phone)".into(),
+                };
+                last.push(item(&phone_label, "win.kdeconnect", None));
+                last.push(item("Stage to Drop Shelf", "win.stage-dropshelf", None));
+                if picked.len() == 1 && first.as_ref().is_some_and(|e| !e.is_dir) {
+                    last.push(item("Share via LAN QR", "win.share-qr", None));
+                    if first.as_ref().is_some_and(|e| diff_compare::is_image(&e.path)) {
+                        last.push(item("Set as Desktop Wallpaper", "win.set-wallpaper", None));
+                    }
+                }
             }
             if let Some(e) = first.as_ref().filter(|e| e.is_dir && !self.in_trash.get() && !self.in_recent.get() && !self.in_starred.get() && !self.in_tag.get() && !self.in_archive()) {
                 if bookmarks::contains(&e.path) {
@@ -2582,15 +3099,37 @@ impl Win {
         let weak = Rc::downgrade(self);
         let started = Instant::now();
         let asking = Rc::new(Cell::new(false));
+        let buoy_id = format!("fm-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+        let buoy_label = format!("{verb} {what} → {place}");
+        let buoy_sent = Cell::new(false);
+        let buoy_tick = Cell::new(0u32);
         glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
             let Some(this) = weak.upgrade() else { return glib::ControlFlow::Break };
             if job.finished.load(Acquire) {
+                if buoy_sent.get() {
+                    fire_buoy("done", &buoy_id, &buoy_label, "ok");
+                }
                 this.jobs.remove(&row);
                 this.jobs.set_visible(this.jobs.first_child().is_some());
                 if let Some(out) = job.outcome.lock().unwrap().take() {
                     this.job_finished(out, dest.clone(), mode);
                 }
                 return glib::ControlFlow::Break;
+            }
+            if started.elapsed().as_millis() > 1200 {
+                if !buoy_sent.get() {
+                    buoy_sent.set(true);
+                    fire_buoy("start", &buoy_id, &buoy_label, "0");
+                } else {
+                    let t = buoy_tick.get() + 1;
+                    buoy_tick.set(t);
+                    if t % 8 == 0 {
+                        let tot = job.total.load(Relaxed);
+                        let dn = job.done.load(Relaxed);
+                        let pct = if tot > 0 { ((dn * 100) / tot).min(100) } else { 0 };
+                        fire_buoy("update", &buoy_id, &buoy_label, &pct.to_string());
+                    }
+                }
             }
             if started.elapsed().as_millis() > 300 {
                 row.set_visible(true);
@@ -2735,6 +3274,9 @@ impl Win {
     }
 
     fn trash(self: &Rc<Self>) {
+        if self.text_focus().is_some() {
+            return;
+        }
         if self.in_trash.get() {
             return self.delete_permanently();
         }
@@ -3034,10 +3576,150 @@ impl Win {
     }
 
     fn rename(self: &Rc<Self>) {
+        if self.selected_entries().len() > 1 {
+            self.open_batch_rename();
+            return;
+        }
         if self.views.visible_child_name().as_deref() == Some("list") {
             self.begin_inline_rename();
         } else {
             self.rename_impl(false);
+        }
+    }
+
+    fn open_batch_rename(self: &Rc<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let entries = self.selected_entries();
+        if entries.is_empty() {
+            self.status.set_text("Select files to batch rename.");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        crate::batch_rename::open(
+            &self.window,
+            entries,
+            Rc::new(move |done| {
+                if let Some(this) = weak.upgrade() {
+                    let count = done.len();
+                    if count > 0 {
+                        let pairs: Vec<(PathBuf, PathBuf)> = done.into_iter().map(|(a, b)| (b, a)).collect();
+                        remember(Undo::Moved(pairs));
+                        this.status.set_text(&format!("Renamed {count} item{}.", if count == 1 { "" } else { "s" }));
+                        this.reload();
+                    }
+                }
+            }),
+        );
+    }
+
+    fn strip_exif_selected(self: &Rc<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let imgs: Vec<PathBuf> = self
+            .selected_entries()
+            .into_iter()
+            .filter(|e| !e.is_dir && crate::exif_strip::is_supported(&e.path))
+            .map(|e| e.path)
+            .collect();
+        if imgs.is_empty() {
+            self.status.set_text("Select JPEG or PNG image(s) to strip EXIF/GPS metadata.");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (ok_count, total_bytes) = gio::spawn_blocking(move || {
+                let mut ok = 0usize;
+                let mut bytes = 0usize;
+                for p in imgs {
+                    if let Ok(removed) = crate::exif_strip::strip_file(&p) {
+                        ok += 1;
+                        bytes += removed;
+                    }
+                }
+                (ok, bytes)
+            })
+            .await
+            .unwrap_or((0, 0));
+            if let Some(this) = weak.upgrade() {
+                this.status.set_text(&format!(
+                    "Stripped {} of metadata from {ok_count} image{}.",
+                    core::human(total_bytes as u64),
+                    if ok_count == 1 { "" } else { "s" }
+                ));
+                this.reload();
+            }
+        });
+    }
+
+    fn calc_folder_sizes(self: &Rc<Self>) {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for i in 0..self.store.n_items() {
+            if let Some(obj) = self.store.item(i) {
+                let e = entry_of(&obj);
+                if e.is_dir {
+                    dirs.push(e.path.clone());
+                }
+            }
+        }
+        if dirs.is_empty() {
+            self.status.set_text("No subfolders here.");
+            return;
+        }
+        self.status.set_text(&format!("Calculating sizes for {} folder{}…", dirs.len(), if dirs.len() == 1 { "" } else { "s" }));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let computed = gio::spawn_blocking(move || {
+                let mut res = Vec::with_capacity(dirs.len());
+                for d in dirs {
+                    let (bytes, _) = core::tree_size(&d);
+                    res.push((d, bytes));
+                }
+                res
+            })
+            .await
+            .unwrap_or_default();
+            let mut sum = 0u64;
+            DIR_SIZES.with(|m| {
+                let mut m = m.borrow_mut();
+                for (p, b) in &computed {
+                    m.insert(p.clone(), *b);
+                    sum += *b;
+                }
+            });
+            if let Some(this) = weak.upgrade() {
+                let n = this.store.n_items();
+                if n > 0 {
+                    this.store.items_changed(0, n, n);
+                }
+                this.status.set_text(&format!(
+                    "Folder sizes ready · {} across {} folder{}",
+                    core::human(sum),
+                    computed.len(),
+                    if computed.len() == 1 { "" } else { "s" }
+                ));
+                trim_heap();
+            }
+        });
+    }
+
+    fn set_selected_folder_tint(self: &Rc<Self>, tint: &str) {
+        let dirs: Vec<PathBuf> = self
+            .selected_entries()
+            .into_iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.path)
+            .collect();
+        for d in &dirs {
+            crate::folder_prefs::set_tint(d, tint);
+        }
+        if !dirs.is_empty() {
+            let n = self.store.n_items();
+            if n > 0 {
+                self.store.items_changed(0, n, n);
+            }
         }
     }
 
@@ -3065,14 +3747,19 @@ impl Win {
         });
     }
 
-    fn transfer_to_folder(self: &Rc<Self>, dest: PathBuf, paths: Vec<PathBuf>) {
-        if !self.writable() || paths.is_empty() || !dest.is_dir() {
+    fn transfer_to_folder(self: &Rc<Self>, dest: PathBuf, paths: Vec<PathBuf>, own: bool, ctrl: bool) {
+        if paths.is_empty() || !dest.is_dir() {
             return;
         }
-        let dest = dest.clone();
-        let ctrl = false;
-        let mode = core::drop_mode(true, core::same_drive(&paths[0], &dest), ctrl);
-        self.transfer(paths, dest, mode);
+        let filtered: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| p != &dest && !dest.starts_with(p) && p.parent() != Some(dest.as_path()))
+            .collect();
+        if filtered.is_empty() {
+            return;
+        }
+        let mode = core::drop_mode(own, core::same_drive(&filtered[0], &dest), ctrl);
+        self.transfer(filtered, dest, mode);
     }
 
     fn set_view(&self, name: &str) {
@@ -3151,12 +3838,13 @@ impl Win {
 fn drag_for(win: &Rc<Win>, widget: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
     let drag = gtk::DragSource::new();
     drag.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    // Capture so file-row drags win over GridView/ListView rubberband selection.
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(win);
     let cell = item.downgrade();
-    drag.connect_prepare(move |_, _, _| {
+    drag.connect_prepare(move |src, _, _| {
         let this = weak.upgrade()?;
         let cell = cell.upgrade()?;
-        // Dragging something unselected drags that one thing, as everywhere else.
         if !cell.is_selected() {
             this.selection.select_item(cell.position(), true);
         }
@@ -3164,6 +3852,10 @@ fn drag_for(win: &Rc<Win>, widget: &impl IsA<gtk::Widget>, item: &gtk::ListItem)
         let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
         if files.is_empty() {
             return None;
+        }
+        if let Some(child) = cell.child() {
+            let paint = gtk::WidgetPaintable::new(Some(&child));
+            src.set_icon(Some(&paint), 16, 16);
         }
         let uris = files.iter().map(|f| f.uri().to_string()).collect::<Vec<_>>().join("\r\n") + "\r\n";
         let list = gdk::FileList::from_array(&files);
@@ -3175,6 +3867,67 @@ fn drag_for(win: &Rc<Win>, widget: &impl IsA<gtk::Widget>, item: &gtk::ListItem)
     drag.connect_drag_begin(|_, _| OWN_DRAG.with(|d| d.set(true)));
     drag.connect_drag_end(|_, _, _| OWN_DRAG.with(|d| d.set(false)));
     widget.add_controller(drag);
+}
+
+fn drop_on_item(win: &Rc<Win>, widget: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
+    let target = multi_drop_target();
+    let weak = Rc::downgrade(win);
+    let cell = item.downgrade();
+    let cell_accept = item.downgrade();
+    let w_enter = widget.downgrade();
+    // Non-directory rows must reject so the drop falls through to the folder DropTarget.
+    target.connect_enter(move |t, _, _| {
+        let is_dir = cell.upgrade().and_then(|c| c.item()).is_some_and(|o| entry_of(&o).is_dir);
+        if is_dir {
+            if let Some(w) = w_enter.upgrade() {
+                w.add_css_class("drop-hover");
+            }
+            return gdk::DragAction::COPY;
+        }
+        t.reject();
+        gdk::DragAction::empty()
+    });
+    target.connect_accept(move |t, _| {
+        let is_dir = cell_accept
+            .upgrade()
+            .and_then(|c| c.item())
+            .is_some_and(|o| entry_of(&o).is_dir);
+        if is_dir {
+            true
+        } else {
+            t.reject();
+            false
+        }
+    });
+    target.connect_motion(move |_, _, _| gdk::DragAction::COPY);
+    let w_leave = widget.downgrade();
+    target.connect_leave(move |_| {
+        if let Some(w) = w_leave.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+    });
+    let cell2 = item.downgrade();
+    let w_drop = widget.downgrade();
+    target.connect_drop(move |t, value, _, _| {
+        if let Some(w) = w_drop.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+        let (Some(this), Some(cell)) = (weak.upgrade(), cell2.upgrade()) else { return false };
+        let Some(data) = cell.item() else { return false };
+        let e = entry_of(&data);
+        if !e.is_dir {
+            return false;
+        }
+        let paths = extract_drop_paths(value);
+        if paths.is_empty() {
+            return false;
+        }
+        let ctrl = t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
+        let own = OWN_DRAG.with(Cell::get);
+        this.transfer_to_folder(e.path.clone(), paths, own, ctrl);
+        true
+    });
+    widget.add_controller(target);
 }
 
 /// Something you did that can be taken back. Doing anything new ends what could be redone.
@@ -3284,6 +4037,11 @@ fn name_cell(win: &Rc<Win>) -> gtk::SignalListItemFactory {
         let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&gtk::Image::builder().pixel_size(22).build());
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("folder-dot");
+        dot.set_valign(gtk::Align::Center);
+        dot.set_visible(false);
+        row.append(&dot);
         let name_stack = gtk::Stack::new();
         let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).hexpand(true).build();
         let entry = gtk::Entry::builder().hexpand(true).build();
@@ -3293,6 +4051,7 @@ fn name_cell(win: &Rc<Win>) -> gtk::SignalListItemFactory {
         row.append(&name_stack);
         if let Some(win) = weak.upgrade() {
             drag_for(&win, &row, item);
+            drop_on_item(&win, &row, item);
             let weak_w = Rc::downgrade(&win);
             entry.connect_activate(move |e| {
                 let Some(w) = weak_w.upgrade() else { return };
@@ -3302,6 +4061,20 @@ fn name_cell(win: &Rc<Win>) -> gtk::SignalListItemFactory {
                 w.commit_rename_to(path, text);
                 w.refresh_name_column();
             });
+            let weak_esc = Rc::downgrade(&win);
+            let ek = gtk::EventControllerKey::new();
+            ek.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    if let Some(w) = weak_esc.upgrade() {
+                        *w.inline_rename.borrow_mut() = None;
+                        w.refresh_name_column();
+                        w.focus_view();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            entry.add_controller(ek);
             let weak_w = Rc::downgrade(&win);
             let entry_weak = entry.downgrade();
             let focus = gtk::EventControllerFocus::new();
@@ -3326,10 +4099,24 @@ fn name_cell(win: &Rc<Win>) -> gtk::SignalListItemFactory {
         let e = entry_of(&data);
         let row = item.child().unwrap();
         let image = row.first_child().unwrap().downcast::<gtk::Image>().unwrap();
+        let dot = image.next_sibling().unwrap();
         let name_stack = row.last_child().unwrap().downcast::<gtk::Stack>().unwrap();
         let label = name_stack.child_by_name("label").unwrap().downcast::<gtk::Label>().unwrap();
         let entry = name_stack.child_by_name("edit").unwrap().downcast::<gtk::Entry>().unwrap();
         image.set_from_gicon(&kind_of(&e).0);
+        for (k, _, _) in crate::folder_prefs::TINTS {
+            dot.remove_css_class(&format!("tint-{k}"));
+        }
+        if e.is_dir {
+            if let Some(t) = crate::folder_prefs::get_tint(&e.path) {
+                dot.add_css_class(&format!("tint-{t}"));
+                dot.set_visible(true);
+            } else {
+                dot.set_visible(false);
+            }
+        } else {
+            dot.set_visible(false);
+        }
         label.set_text(&e.name);
         let editing = weak.upgrade().and_then(|w| w.inline_rename.borrow().clone()).is_some_and(|p| p == e.path);
         if editing {
@@ -3364,28 +4151,44 @@ fn grid_cell(win: &Rc<Win>) -> gtk::SignalListItemFactory {
     let weak = Rc::downgrade(win);
     factory.connect_setup(move |_, obj| {
         let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
-        let cell = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let cell = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        let wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
         let stack = gtk::Stack::builder().hhomogeneous(true).vhomogeneous(true).halign(gtk::Align::Center).build();
         let icon = gtk::Image::builder().pixel_size(84).build();
         let thumb = gtk::Image::builder().pixel_size(84).build();
+        thumb.add_css_class("thumb");
         thumb.set_overflow(gtk::Overflow::Hidden);
         stack.add_named(&icon, Some("icon"));
         stack.add_named(&thumb, Some("thumb"));
         stack.set_visible_child_name("icon");
         cell.append(&stack);
         cell.append(&gtk::Label::builder().wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(2).ellipsize(gtk::pango::EllipsizeMode::Middle).justify(gtk::Justification::Center).max_width_chars(14).build());
+        wrap.append(&cell);
         if let Some(win) = weak.upgrade() {
-            drag_for(&win, &cell, item);
+            drag_for(&win, &wrap, item);
+            drop_on_item(&win, &wrap, item);
         }
-        unsafe { cell.set_data(ITEM_KEY, item.downgrade()) };
-        item.set_child(Some(&cell));
+        unsafe { wrap.set_data(ITEM_KEY, item.downgrade()) };
+        item.set_child(Some(&wrap));
     });
     let weak = Rc::downgrade(win);
     factory.connect_bind(move |_, obj| {
         let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
         let Some(data) = item.item() else { return };
         let e = entry_of(&data);
-        let cell = item.child().unwrap();
+        let wrap = item.child().unwrap();
+        let cell = wrap.first_child().unwrap();
         let stack = cell.first_child().unwrap().downcast::<gtk::Stack>().unwrap();
         let icon = stack.child_by_name("icon").unwrap().downcast::<gtk::Image>().unwrap();
         let thumb = stack.child_by_name("thumb").unwrap().downcast::<gtk::Image>().unwrap();
@@ -3432,19 +4235,34 @@ fn column(title: &str, factory: &gtk::SignalListItemFactory, width: i32, order: 
 }
 
 fn attach_folder_drop(row: &impl IsA<gtk::Widget>, dest: PathBuf, shell: std::rc::Weak<Shell>) {
-    let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
-    target.connect_drop(move |_, value, _, _| {
-        let Ok(list) = value.get::<gdk::FileList>() else { return false };
-        if !OWN_DRAG.with(Cell::get) {
-            return false;
+    let target = multi_drop_target();
+    let w_enter = row.downgrade();
+    target.connect_enter(move |_, _, _| {
+        if let Some(w) = w_enter.upgrade() {
+            w.add_css_class("drop-hover");
         }
-        let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+        gdk::DragAction::COPY
+    });
+    let w_leave = row.downgrade();
+    target.connect_leave(move |_| {
+        if let Some(w) = w_leave.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+    });
+    let w_drop = row.downgrade();
+    target.connect_drop(move |t, value, _, _| {
+        if let Some(w) = w_drop.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+        let paths = extract_drop_paths(value);
         if paths.is_empty() {
             return false;
         }
+        let ctrl = t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
+        let own = OWN_DRAG.with(Cell::get);
         if let Some(s) = shell.upgrade() {
             if let Some(w) = s.active_win() {
-                w.transfer_to_folder(dest.clone(), paths);
+                w.transfer_to_folder(dest.clone(), paths, own, ctrl);
                 return true;
             }
         }
@@ -3453,14 +4271,83 @@ fn attach_folder_drop(row: &impl IsA<gtk::Widget>, dest: PathBuf, shell: std::rc
     row.add_controller(target);
 }
 
-fn attach_tag_drop(row: &impl IsA<gtk::Widget>, tag: String, shell: std::rc::Weak<Shell>) {
-    let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+fn attach_phone_drop(row: &impl IsA<gtk::Widget>, dev_id: String, dev_name: String, shell: std::rc::Weak<Shell>) {
+    let target = multi_drop_target();
+    let w_enter = row.downgrade();
+    target.connect_enter(move |_, _, _| {
+        if let Some(w) = w_enter.upgrade() {
+            w.add_css_class("drop-hover");
+        }
+        gdk::DragAction::COPY
+    });
+    let w_leave = row.downgrade();
+    target.connect_leave(move |_| {
+        if let Some(w) = w_leave.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+    });
+    let w_drop = row.downgrade();
+    target.connect_motion(move |_, _, _| gdk::DragAction::COPY);
     target.connect_drop(move |_, value, _, _| {
-        let Ok(list) = value.get::<gdk::FileList>() else { return false };
-        if !OWN_DRAG.with(Cell::get) {
+        if let Some(w) = w_drop.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+        let paths: Vec<PathBuf> = extract_drop_paths(value).into_iter().filter(|p| p.is_file()).collect();
+        if paths.is_empty() {
             return false;
         }
-        let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+        let count = paths.len();
+        let dn = dev_name.clone();
+        let did = dev_id.clone();
+        if let Some(w) = shell.upgrade().and_then(|s| s.active_win()) {
+            w.status.set_text(&format!(
+                "Sending {count} file{} to {dn}…",
+                if count == 1 { "" } else { "s" }
+            ));
+        }
+        let sh = shell.clone();
+        glib::spawn_future_local(async move {
+            let dn2 = dn.clone();
+            let sent = gio::spawn_blocking(move || send_paths_to_phone(did, paths))
+                .await
+                .unwrap_or(0);
+            if let Some(w) = sh.upgrade().and_then(|s| s.active_win()) {
+                if sent > 0 {
+                    w.status.set_text(&format!(
+                        "Sent {sent} file{} to {dn2}",
+                        if sent == 1 { "" } else { "s" }
+                    ));
+                } else {
+                    w.status.set_text(&format!("Could not send to {dn2}"));
+                }
+            }
+        });
+        true
+    });
+    row.add_controller(target);
+}
+
+fn attach_tag_drop(row: &impl IsA<gtk::Widget>, tag: String, shell: std::rc::Weak<Shell>) {
+    let target = multi_drop_target();
+    let w_enter = row.downgrade();
+    target.connect_enter(move |_, _, _| {
+        if let Some(w) = w_enter.upgrade() {
+            w.add_css_class("drop-hover");
+        }
+        gdk::DragAction::COPY
+    });
+    let w_leave = row.downgrade();
+    target.connect_leave(move |_| {
+        if let Some(w) = w_leave.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+    });
+    let w_drop = row.downgrade();
+    target.connect_drop(move |_, value, _, _| {
+        if let Some(w) = w_drop.upgrade() {
+            w.remove_css_class("drop-hover");
+        }
+        let paths = extract_drop_paths(value);
         if paths.is_empty() {
             return false;
         }
@@ -3472,31 +4359,121 @@ fn attach_tag_drop(row: &impl IsA<gtk::Widget>, tag: String, shell: std::rc::Wea
     });
     row.add_controller(target);
 }
-fn place_row(glyph: &str, tint: &str, label: &str, extra: Option<gtk::Button>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let tile = gtk::CenterBox::new();
+fn place_tile(glyph: &str, tint: &str) -> gtk::Box {
+    let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tile.add_css_class("tile");
     tile.add_css_class(tint);
-    tile.set_center_widget(Some(&sym(glyph)));
+    tile.set_size_request(26, 26);
+    tile.set_halign(gtk::Align::Center);
     tile.set_valign(gtk::Align::Center);
-    row.append(&tile);
-    row.append(&gtk::Label::builder().label(label).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    tile.set_hexpand(false);
+    tile.set_vexpand(false);
+    let icon = sym(glyph);
+    icon.set_hexpand(true);
+    icon.set_vexpand(true);
+    tile.append(&icon);
+    tile
+}
+
+fn place_row(glyph: &str, tint: &str, label: &str, extra: Option<gtk::Button>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.set_valign(gtk::Align::Center);
+    row.append(&place_tile(glyph, tint));
+    row.append(
+        &gtk::Label::builder()
+            .label(label)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
     if let Some(b) = extra {
+        b.set_valign(gtk::Align::Center);
         row.append(&b);
     }
+    row
+}
+
+fn drive_place_row(glyph: &str, tint: &str, label: &str, path: &Path, extra: Option<gtk::Button>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.set_valign(gtk::Align::Center);
+    row.append(&place_tile(glyph, tint));
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    body.set_hexpand(true);
+    body.set_valign(gtk::Align::Center);
+
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    head.set_valign(gtk::Align::Center);
+    head.append(
+        &gtk::Label::builder()
+            .label(label)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+
+    let mut bar_widget: Option<gtk::ProgressBar> = None;
+    if let Ok(info) = gio::File::for_path(path).query_filesystem_info("filesystem::size,filesystem::free", gio::Cancellable::NONE) {
+        let total = info.attribute_uint64("filesystem::size");
+        let free = info.attribute_uint64("filesystem::free");
+        if total > 0 && free <= total {
+            let used = total - free;
+            let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
+            let tip = format!("{} free of {} ({:.0}% used)", core::human(free), core::human(total), frac * 100.0);
+
+            let cap_text = if extra.is_some() {
+                core::human(free)
+            } else {
+                format!("{} free", core::human(free))
+            };
+            let cap = gtk::Label::builder()
+                .label(&cap_text)
+                .xalign(1.0)
+                .valign(gtk::Align::Center)
+                .build();
+            cap.add_css_class("cap-label");
+            cap.set_tooltip_text(Some(&tip));
+            head.append(&cap);
+
+            let bar = gtk::ProgressBar::new();
+            bar.set_fraction(frac);
+            bar.add_css_class("cap-bar");
+            if frac >= 0.92 {
+                bar.add_css_class("crit");
+            } else if frac >= 0.80 {
+                bar.add_css_class("warn");
+            }
+            bar.set_tooltip_text(Some(&tip));
+            bar_widget = Some(bar);
+        }
+    }
+    if let Some(b) = extra {
+        b.set_valign(gtk::Align::Center);
+        head.append(&b);
+    }
+    body.append(&head);
+    if let Some(bar) = bar_widget {
+        body.append(&bar);
+    }
+    row.append(&body);
     row
 }
 
 fn sidebar(shell: &Rc<Shell>) -> gtk::Box {
     let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
     side.add_css_class("sidebar");
-    side.set_size_request(232, -1);
+    side.set_size_request(242, -1);
     // Search on top of the sidebar, as in Settings, so it's the same reach everywhere.
     side.append(&shell.search);
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let head = gtk::Label::builder().label("Favourites").xalign(0.0).build();
     head.add_css_class("side-title");
-    side.append(&head);
-    side.append(&shell.favourites);
+    inner.append(&head);
+    inner.append(&shell.favourites);
     let weak = Rc::downgrade(shell);
     shell.favourites.connect_row_activated(move |_, row| {
         if let Some(shell) = weak.upgrade() {
@@ -3505,9 +4482,22 @@ fn sidebar(shell: &Rc<Shell>) -> gtk::Box {
             }
         }
     });
+    let head = gtk::Label::builder().label("Smart Views").xalign(0.0).build();
+    head.add_css_class("side-title");
+    inner.append(&head);
+    shell.smart.set_selection_mode(gtk::SelectionMode::None);
+    let weak = Rc::downgrade(shell);
+    shell.smart.connect_row_activated(move |_, row| {
+        if let Some(shell) = weak.upgrade() {
+            if let (Some(kind), Some(win)) = (shell.smart_kinds.borrow().get(row.index() as usize).copied(), shell.active_win()) {
+                win.navigate(kind.path(), true);
+            }
+        }
+    });
+    inner.append(&shell.smart);
     let head = gtk::Label::builder().label("Tags").xalign(0.0).build();
     head.add_css_class("side-title");
-    side.append(&head);
+    inner.append(&head);
     shell.tags.set_selection_mode(gtk::SelectionMode::None);
     let weak = Rc::downgrade(shell);
     shell.tags.connect_row_activated(move |_, row| {
@@ -3520,10 +4510,10 @@ fn sidebar(shell: &Rc<Shell>) -> gtk::Box {
             }
         }
     });
-    side.append(&shell.tags);
+    inner.append(&shell.tags);
     let head = gtk::Label::builder().label("Locations").xalign(0.0).build();
     head.add_css_class("side-title");
-    side.append(&head);
+    inner.append(&head);
     shell.locations.set_selection_mode(gtk::SelectionMode::None);
     let weak = Rc::downgrade(shell);
     shell.locations.connect_row_activated(move |_, row| {
@@ -3531,7 +4521,14 @@ fn sidebar(shell: &Rc<Shell>) -> gtk::Box {
             shell.place_activated(row.index() as usize);
         }
     });
-    side.append(&shell.locations);
+    inner.append(&shell.locations);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&inner)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    side.append(&scroll);
     side
 }
 
@@ -3544,6 +4541,15 @@ impl Shell {
         let tab = self.active_tab()?;
         let panes = tab.panes.borrow();
         panes.get(tab.active.get()).or_else(|| panes.first()).cloned()
+    }
+
+    fn other_win(&self, current: &Win) -> Option<Rc<Win>> {
+        let tab = self.active_tab()?;
+        let panes = tab.panes.borrow();
+        if panes.len() < 2 {
+            return None;
+        }
+        panes.iter().find(|p| !std::ptr::eq(p.as_ref(), current)).cloned()
     }
 
     /// Everything that follows where you are: title, sidebar highlight, tab names and which pane looks
@@ -3565,7 +4571,17 @@ impl Shell {
                 tab.label.set_text(&p.title_text());
             }
             for (k, p) in panes.iter().enumerate() {
-                if panes.len() > 1 && k != tab.active.get() { p.main.add_css_class("pane-dim") } else { p.main.remove_css_class("pane-dim") }
+                if panes.len() > 1 && k != tab.active.get() {
+                    p.main.add_css_class("pane-dim");
+                    p.main.remove_css_class("pane-active");
+                } else {
+                    p.main.remove_css_class("pane-dim");
+                    if panes.len() > 1 {
+                        p.main.add_css_class("pane-active");
+                    } else {
+                        p.main.remove_css_class("pane-active");
+                    }
+                }
             }
         }
         self.strip.set_visible(tabs.len() > 1);
@@ -3638,6 +4654,82 @@ impl Shell {
             true
         });
         tab.pill.add_controller(target);
+
+        // Drop files onto any open tab pill (direct transfer into that tab's folder) OR
+        // hover for 450ms while dragging to spring-open that tab so you can drop into a subfolder.
+        let file_drop = multi_drop_target();
+        let spring: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        {
+            let weak = Rc::downgrade(self);
+            let held = Rc::downgrade(tab);
+            let pill_enter = tab.pill.downgrade();
+            let sp = spring.clone();
+            file_drop.connect_enter(move |_, _, _| {
+                if let Some(p) = pill_enter.upgrade() {
+                    p.add_css_class("drop-hover");
+                }
+                if let Some(id) = sp.borrow_mut().take() {
+                    id.remove();
+                }
+                let w2 = weak.clone();
+                let h2 = held.clone();
+                let sp2 = sp.clone();
+                let id = glib::timeout_add_local_once(std::time::Duration::from_millis(450), move || {
+                    sp2.borrow_mut().take();
+                    if let (Some(s), Some(t)) = (w2.upgrade(), h2.upgrade()) {
+                        if let Some(at) = s.tabs.borrow().iter().position(|x| Rc::ptr_eq(x, &t)) {
+                            if s.current.get() != at {
+                                s.show_tab(at);
+                            }
+                        }
+                    }
+                });
+                *sp.borrow_mut() = Some(id);
+                gdk::DragAction::COPY
+            });
+        }
+        file_drop.connect_motion(|_, _, _| gdk::DragAction::COPY);
+        {
+            let pill_leave = tab.pill.downgrade();
+            let sp = spring.clone();
+            file_drop.connect_leave(move |_| {
+                if let Some(id) = sp.borrow_mut().take() {
+                    id.remove();
+                }
+                if let Some(p) = pill_leave.upgrade() {
+                    p.remove_css_class("drop-hover");
+                }
+            });
+        }
+        {
+            let held = Rc::downgrade(tab);
+            let pill_drop = tab.pill.downgrade();
+            let sp = spring.clone();
+            file_drop.connect_drop(move |target, value, _, _| {
+                if let Some(id) = sp.borrow_mut().take() {
+                    id.remove();
+                }
+                if let Some(p) = pill_drop.upgrade() {
+                    p.remove_css_class("drop-hover");
+                }
+                let paths = extract_drop_paths(value);
+                if paths.is_empty() {
+                    return false;
+                }
+                let Some(t) = held.upgrade() else { return false };
+                let panes = t.panes.borrow();
+                let Some(pane) = panes.get(t.active.get()).or_else(|| panes.first()).cloned() else {
+                    return false;
+                };
+                drop(panes);
+                let dest = pane.cwd.borrow().clone();
+                let ctrl = target.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
+                let own = OWN_DRAG.with(Cell::get);
+                pane.transfer_to_folder(dest, paths, own, ctrl);
+                true
+            });
+        }
+        tab.pill.add_controller(file_drop);
     }
 
     fn new_tab(self: &Rc<Self>, start: Option<PathBuf>) {
@@ -3710,11 +4802,13 @@ impl Shell {
         }
         for pane in tab.panes.borrow().iter() {
             pane.pane.stop();
+            pane.thumbs.clear();
             let open = pane.quick.borrow_mut().take();
             if let Some((q, _)) = open {
                 q.close();
             }
         }
+        trim_heap();
         let Some(at) = self.tabs.borrow().iter().position(|x| Rc::ptr_eq(x, tab)) else { return };
         self.stack.remove(&tab.root);
         self.pills.remove(&tab.pill);
@@ -3739,11 +4833,13 @@ impl Shell {
                     q.close();
                 }
                 pane.pane.stop();
+                pane.thumbs.clear();
             }
         }
         self.search.set_text("");
         save_session(self);
         self.window.set_visible(false);
+        trim_heap();
     }
 
     /// Fresh tab, nothing selected — same reset the QML primary window does on reopen().
@@ -3848,6 +4944,27 @@ impl Shell {
         self.sync();
     }
 
+    fn fill_smart(self: &Rc<Self>) {
+        while let Some(row) = self.smart.first_child() {
+            self.places.borrow_mut().retain(|(_, w)| *w != row);
+            self.smart.remove(&row);
+        }
+        *self.smart_kinds.borrow_mut() = Vec::new();
+        for (i, kind) in smart_folders::SmartKind::ALL.iter().copied().enumerate() {
+            let tint = match i % 3 {
+                0 => "tile-0",
+                1 => "tile-1",
+                _ => "tile-2",
+            };
+            self.smart.append(&place_row(kind.glyph(), tint, kind.label(), None));
+            if let Some(holder) = self.smart.last_child() {
+                self.places.borrow_mut().push((kind.path(), holder));
+            }
+            self.smart_kinds.borrow_mut().push(kind);
+        }
+        self.sync();
+    }
+
     fn fill_tags(self: &Rc<Self>) {
         while let Some(row) = self.tags.first_child() {
             self.places.borrow_mut().retain(|(_, w)| *w != row);
@@ -3896,7 +5013,38 @@ impl Shell {
             }
             targets.push(place);
         };
-        add(place_row("hard_drive", "tile-1", "Computer", None), Place::Folder(PathBuf::from("/")), &mut targets);
+        add(drive_place_row("hard_drive", "tile-1", "Computer", Path::new("/"), None), Place::Folder(PathBuf::from("/")), &mut targets);
+        // Live Sea Phone device row (click to browse ~/Downloads/sea-phone, drop files to send, click icon to mirror!)
+        if let Some((dev_id, dev_name, charge, charging)) = connected_phone() {
+            let phone_dir = glib::user_special_dir(glib::UserDirectory::Downloads)
+                .unwrap_or_else(|| glib::home_dir().join("Downloads"))
+                .join("sea-phone");
+            let _ = std::fs::create_dir_all(&phone_dir);
+            let label = if charge >= 0 {
+                format!("{dev_name} · {charge}%{}", if charging { " ⚡" } else { "" })
+            } else {
+                dev_name.clone()
+            };
+            let mir_btn = gtk::Button::builder()
+                .child(&sym("screen_share"))
+                .tooltip_text("Mirror Phone Screen")
+                .build();
+            mir_btn.add_css_class("round");
+            mir_btn.add_css_class("drive-eject");
+            let did_m = dev_id.clone();
+            mir_btn.connect_clicked(move |_| {
+                let home = std::env::var("HOME").unwrap_or_default();
+                let bin = PathBuf::from(&home).join(".config/quickshell/sea-shell/sea-phone-view");
+                let exe = if bin.exists() { bin } else { PathBuf::from("sea-phone-view") };
+                let _ = std::process::Command::new(exe).args(["--device", &did_m]).spawn();
+            });
+            self.locations.append(&place_row("smartphone", "tile-0", &label, Some(mir_btn)));
+            if let Some(holder) = self.locations.last_child() {
+                self.places.borrow_mut().push((phone_dir.clone(), holder.clone()));
+                attach_phone_drop(&holder, dev_id, dev_name, weak_shell.clone());
+            }
+            targets.push(Place::Folder(phone_dir));
+        }
         for mount in self.volumes.mounts() {
             if mount.is_shadowed() {
                 continue;
@@ -3915,7 +5063,7 @@ impl Shell {
                 });
                 b
             });
-            add(place_row("usb", "tile-1", &mount.name(), button), Place::Folder(path), &mut targets);
+            add(drive_place_row("usb", "tile-1", &mount.name(), &path, button), Place::Folder(path), &mut targets);
         }
         // Plugged in but not mounted: there, and a click away.
         for volume in self.volumes.volumes() {
@@ -4173,6 +5321,20 @@ pub fn raise_or_open(app: &gtk::Application, start: Option<PathBuf>) {
     open(app, start);
 }
 
+/// Used by `Super+E` (`--new-window`): wakes a hidden keep-warm window if none are visible,
+/// otherwise opens a fresh new Files window right alongside the existing one.
+pub fn open_or_reveal(app: &gtk::Application, start: Option<PathBuf>) {
+    resident::stop_idle_quit();
+    let any_visible = app.windows().iter().any(|w| w.is_visible());
+    if !any_visible {
+        if let Some(shell) = primary_shell(app) {
+            shell.reopen(start.map(folder_target));
+            return;
+        }
+    }
+    open(app, start);
+}
+
 pub fn open(app: &gtk::Application, start: Option<PathBuf>) {
     let width = prefs::int_of("windowWidth", 1180) as i32;
     let height = prefs::int_of("windowHeight", 720) as i32;
@@ -4197,6 +5359,8 @@ pub fn open(app: &gtk::Application, start: Option<PathBuf>) {
         places: RefCell::new(Vec::new()),
         favourites,
         fav_paths: RefCell::new(Vec::new()),
+        smart: gtk::ListBox::new(),
+        smart_kinds: RefCell::new(Vec::new()),
         tags: gtk::ListBox::new(),
         tag_names: RefCell::new(Vec::new()),
         locations: gtk::ListBox::new(),
@@ -4277,6 +5441,7 @@ pub fn open(app: &gtk::Application, start: Option<PathBuf>) {
     let weak_loc = Rc::downgrade(&shell);
     glib::idle_add_local_once(move || {
         if let Some(s) = weak_loc.upgrade() {
+            s.fill_smart();
             s.fill_locations();
             s.fill_tags();
         }
@@ -4377,6 +5542,38 @@ fn install_actions(window: &gtk::ApplicationWindow, shell: &Rc<Shell>) {
     act("batch-rename", Box::new(|w| w.batch_rename()));
     act("find-duplicates", Box::new(|w| w.find_duplicates()));
     act("kdeconnect", Box::new(|w| w.share_kdeconnect()));
+    act("compare", Box::new(|w| w.compare_selected()));
+    act("copy-to-other", Box::new(|w| w.transfer_to_other_pane(Mode::Copy)));
+    act("move-to-other", Box::new(|w| w.transfer_to_other_pane(Mode::Move)));
+    act("stage-dropshelf", Box::new(|w| w.stage_dropshelf()));
+    act("share-qr", Box::new(|w| w.share_qr()));
+    act("set-wallpaper", Box::new(|w| w.set_wallpaper()));
+    act("connect-server", Box::new(|w| w.connect_server()));
+    act("toggle-terminal", Box::new(|w| w.term_drawer.toggle()));
+    act("toggle-filter", Box::new(|w| {
+        let next = !w.filter_bar.is_visible();
+        w.filter_bar.set_visible(next);
+        if next {
+            w.filter_entry.grab_focus();
+        } else {
+            w.filter_entry.set_text("");
+            w.filter_kind.set(smart_folders::FilterKind::All);
+            w.filter.changed(gtk::FilterChange::LessStrict);
+            w.focus_view();
+        }
+    }));
+    act("palette", Box::new(|w| {
+        let weak = Rc::downgrade(w);
+        palette::open(&w.window, Rc::new(move |target| {
+            let Some(this) = weak.upgrade() else { return };
+            match target {
+                palette::PaletteTarget::Navigate(path) => this.navigate(path, true),
+                palette::PaletteTarget::Action(act) => {
+                    let _ = WidgetExt::activate_action(&this.window, act, None);
+                }
+            }
+        }));
+    }));
     let set_tag = gio::SimpleAction::new("set-tag", Some(glib::VariantTy::STRING));
     let weak = Rc::downgrade(shell);
     set_tag.connect_activate(move |_, v| {
@@ -4438,7 +5635,7 @@ fn install_actions(window: &gtk::ApplicationWindow, shell: &Rc<Shell>) {
     }));
     act("new-tab", Box::new(|w| {
         if let Some(shell) = w.shell.upgrade() {
-            shell.new_tab(Some(w.cwd.borrow().clone()));
+            shell.new_tab(None);
         }
     }));
     act("next-tab", Box::new(|w| {
@@ -4468,6 +5665,19 @@ fn install_actions(window: &gtk::ApplicationWindow, shell: &Rc<Shell>) {
     }));
     act("view-list", Box::new(|w| w.set_view("list")));
     act("view-grid", Box::new(|w| w.set_view("grid")));
+    act("batch-rename", Box::new(|w| w.open_batch_rename()));
+    act("calc-folder-sizes", Box::new(|w| w.calc_folder_sizes()));
+    act("strip-exif", Box::new(|w| w.strip_exif_selected()));
+    {
+        let a = gio::SimpleAction::new("folder-tint", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(shell);
+        a.connect_activate(move |_, param| {
+            if let (Some(this), Some(tint)) = (weak.upgrade().and_then(|s| s.active_win()), param.and_then(|v| v.str())) {
+                this.set_selected_folder_tint(tint);
+            }
+        });
+        window.add_action(&a);
+    }
     act("refresh", Box::new(|w| {
         let zip = w.inside.borrow().as_ref().map(|(z, _)| z.clone());
         if let Some(zip) = zip {
@@ -4561,6 +5771,110 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
     let grid = gtk::GridView::builder().model(&selection).min_columns(2).max_columns(40).enable_rubberband(true).hexpand(true).vexpand(true).build();
     list.set_enable_rubberband(true);
 
+    // Rubberband ONLY from blank space; hovering any file/folder schedules set_enable_rubberband(false)
+    // on the main-loop idle tick (NEVER inside an event controller callback, because GTK4's
+    // set_enable_rubberband removes the rubberband controller from the widget's controller list
+    // while gtk_widget_run_controllers is iterating it!).
+    {
+        let g_state = Rc::new(Cell::new(true));
+        let g_motion = gtk::EventControllerMotion::new();
+        let g_w_enter = grid.downgrade();
+        let gs_enter = g_state.clone();
+        g_motion.connect_enter(move |_, x, y| {
+            let Some(g) = g_w_enter.upgrade() else { return };
+            let want_rb = item_under(g.upcast_ref(), x, y).is_none();
+            if gs_enter.get() != want_rb {
+                gs_enter.set(want_rb);
+                let g2 = g.downgrade();
+                let gs2 = gs_enter.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(g) = g2.upgrade() {
+                        g.set_enable_rubberband(gs2.get());
+                    }
+                });
+            }
+        });
+        let g_w = grid.downgrade();
+        let gs = g_state.clone();
+        g_motion.connect_motion(move |_, x, y| {
+            let Some(g) = g_w.upgrade() else { return };
+            let want_rb = item_under(g.upcast_ref(), x, y).is_none();
+            if gs.get() != want_rb {
+                gs.set(want_rb);
+                let g2 = g.downgrade();
+                let gs2 = gs.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(g) = g2.upgrade() {
+                        g.set_enable_rubberband(gs2.get());
+                    }
+                });
+            }
+        });
+        let g_w2 = grid.downgrade();
+        let gs2 = g_state.clone();
+        g_motion.connect_leave(move |_| {
+            if !gs2.get() {
+                gs2.set(true);
+                let g2 = g_w2.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(g) = g2.upgrade() {
+                        g.set_enable_rubberband(true);
+                    }
+                });
+            }
+        });
+        grid.add_controller(g_motion);
+
+        let l_state = Rc::new(Cell::new(true));
+        let l_motion = gtk::EventControllerMotion::new();
+        let l_w_enter = list.downgrade();
+        let ls_enter = l_state.clone();
+        l_motion.connect_enter(move |_, x, y| {
+            let Some(l) = l_w_enter.upgrade() else { return };
+            let want_rb = item_under(l.upcast_ref(), x, y).is_none();
+            if ls_enter.get() != want_rb {
+                ls_enter.set(want_rb);
+                let l2 = l.downgrade();
+                let ls2 = ls_enter.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(l) = l2.upgrade() {
+                        l.set_enable_rubberband(ls2.get());
+                    }
+                });
+            }
+        });
+        let l_w = list.downgrade();
+        let ls = l_state.clone();
+        l_motion.connect_motion(move |_, x, y| {
+            let Some(l) = l_w.upgrade() else { return };
+            let want_rb = item_under(l.upcast_ref(), x, y).is_none();
+            if ls.get() != want_rb {
+                ls.set(want_rb);
+                let l2 = l.downgrade();
+                let ls2 = ls.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(l) = l2.upgrade() {
+                        l.set_enable_rubberband(ls2.get());
+                    }
+                });
+            }
+        });
+        let l_w2 = list.downgrade();
+        let ls2 = l_state.clone();
+        l_motion.connect_leave(move |_| {
+            if !ls2.get() {
+                ls2.set(true);
+                let l2 = l_w2.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(l) = l2.upgrade() {
+                        l.set_enable_rubberband(true);
+                    }
+                });
+            }
+        });
+        list.add_controller(l_motion);
+    }
+
     let views = gtk::Stack::new();
     views.set_transition_type(gtk::StackTransitionType::None);
     let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -4585,6 +5899,12 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
 
     let jobs = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
     jobs.add_css_class("jobs");
+    let filter_bar = gtk::Box::builder().spacing(6).visible(false).build();
+    filter_bar.add_css_class("filterbar");
+    let filter_entry = gtk::Entry::builder().placeholder_text("Quick filter this folder… (Esc to close)").hexpand(true).build();
+    let git_pill = gtk::Label::builder().visible(false).build();
+    git_pill.add_css_class("git-pill");
+    let term_drawer = terminal::TerminalDrawer::new(glib::home_dir());
     let banner = gtk::Box::builder().spacing(10).visible(false).build();
     banner.add_css_class("banner");
     let banner_text = gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build();
@@ -4626,8 +5946,14 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
         in_recent: Cell::new(false),
         in_starred: Cell::new(false),
         in_tag: Cell::new(false),
+        in_smart: Cell::new(false),
         dupe_alive: RefCell::new(None),
         jobs: jobs.clone(),
+        filter_bar: filter_bar.clone(),
+        filter_entry: filter_entry.clone(),
+        filter_kind: Cell::new(smart_folders::FilterKind::All),
+        git_pill: git_pill.clone(),
+        term_drawer: term_drawer.clone(),
         inside: RefCell::new(None),
         listings: RefCell::new(HashMap::new()),
         passwords: RefCell::new(HashMap::new()),
@@ -4659,16 +5985,104 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
         let weak = Rc::downgrade(&win);
         filter.set_filter_func(move |obj| {
             let Some(this) = weak.upgrade() else { return true };
+            let e = entry_of(obj);
+            if !this.filter_kind.get().matches(&e) {
+                return false;
+            }
             let q = this.query.borrow();
-            q.is_empty() || entry_of(obj).name.to_lowercase().contains(q.as_str())
+            let fq = this.filter_entry.text().to_lowercase();
+            let q_ok = q.is_empty() || e.name.to_lowercase().contains(q.as_str());
+            let f_ok = fq.is_empty() || e.name.to_lowercase().contains(fq.as_str());
+            q_ok && f_ok
         });
+    }
+    // Sync embedded terminal `cd` back to this pane
+    {
+        let weak = Rc::downgrade(&win);
+        term_drawer.set_on_cd(Rc::new(move |dir| {
+            if let Some(this) = weak.upgrade() {
+                this.navigate(dir, true);
+            }
+        }));
+    }
+    // Build Dolphin-style Quick Filter bar (Ctrl+I)
+    {
+        filter_bar.append(&sym("filter_alt"));
+        filter_bar.append(&filter_entry);
+        let weak = Rc::downgrade(&win);
+        filter_entry.connect_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.filter.changed(gtk::FilterChange::Different);
+            }
+        });
+        let fk_keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&win);
+        fk_keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(this) = weak.upgrade() {
+                    let _ = WidgetExt::activate_action(&this.window, "win.toggle-filter", None);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        filter_entry.add_controller(fk_keys);
+
+        let kind_btns: Rc<RefCell<Vec<(smart_folders::FilterKind, gtk::Button)>>> = Rc::new(RefCell::new(Vec::new()));
+        for (kind, lbl) in smart_folders::FilterKind::ALL.iter().copied() {
+            let b = gtk::Button::with_label(lbl);
+            b.add_css_class("filter-chip");
+            if kind == smart_folders::FilterKind::All {
+                b.add_css_class("on");
+            }
+            let weak = Rc::downgrade(&win);
+            let all_b = kind_btns.clone();
+            b.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.filter_kind.set(kind);
+                    for (k, btn) in all_b.borrow().iter() {
+                        if *k == kind { btn.add_css_class("on"); } else { btn.remove_css_class("on"); }
+                    }
+                    this.filter.changed(gtk::FilterChange::Different);
+                }
+            });
+            kind_btns.borrow_mut().push((kind, b.clone()));
+            filter_bar.append(&b);
+        }
+        let close_f = gtk::Button::builder().child(&sym("close")).tooltip_text("Close filter (Esc)").build();
+        close_f.add_css_class("round");
+        let weak = Rc::downgrade(&win);
+        close_f.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                let _ = WidgetExt::activate_action(&this.window, "win.toggle-filter", None);
+            }
+        });
+        filter_bar.append(&close_f);
     }
 
     // ---- columns ----
     let name_col = column("Name", &name_cell(&win), 240, |a, b| core::natural_cmp(&a.name, &b.name));
     name_col.set_expand(true);
     let date_col = column("Date Modified", &text_cell(|e| date_text(e.mtime)), 150, |a, b| a.mtime.cmp(&b.mtime));
-    let size_col = column("Size", &text_cell(|e| if e.is_dir { "—".into() } else { core::human(e.size) }), 80, |a, b| a.size.cmp(&b.size));
+    let size_col = column(
+        "Size",
+        &text_cell(|e| {
+            if e.is_dir {
+                DIR_SIZES
+                    .with(|m| m.borrow().get(&e.path).copied())
+                    .map(core::human)
+                    .unwrap_or_else(|| "—".into())
+            } else {
+                core::human(e.size)
+            }
+        }),
+        90,
+        |a, b| {
+            let sa = if a.is_dir { DIR_SIZES.with(|m| m.borrow().get(&a.path).copied()).unwrap_or(0) } else { a.size };
+            let sb = if b.is_dir { DIR_SIZES.with(|m| m.borrow().get(&b.path).copied()).unwrap_or(0) } else { b.size };
+            sa.cmp(&sb)
+        },
+    );
     let kind_col = column("Kind", &text_cell(|e| kind_of(e).1), 150, |a, b| kind_of(a).1.cmp(&kind_of(b).1));
     let where_col = column("Original Location", &text_cell(|e| ORIGINS.with(|o| o.borrow().get(&e.path).cloned().unwrap_or_default())), 220, |a, b| a.name.cmp(&b.name));
     where_col.set_visible(false);
@@ -4743,27 +6157,51 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
         }
     });
     views.add_controller(middle);
-    let dclick = gtk::GestureClick::new();
+    // Mouse side buttons (Button 8 = Back, Button 9 = Forward)
+    let mouse_back = gtk::GestureClick::builder().button(8).build();
     let weak = Rc::downgrade(&win);
-    dclick.connect_pressed(move |_, n_press, _, _| {
-        if n_press != 2 {
-            return;
-        }
-        let Some(this) = weak.upgrade() else { return };
-        if this.selected_count() == 1 && this.writable() {
-            this.begin_inline_rename();
+    mouse_back.connect_pressed(move |_, _, _, _| {
+        if let Some(this) = weak.upgrade() {
+            let _ = WidgetExt::activate_action(&this.window, "win.back", None);
         }
     });
-    views.add_controller(dclick);
-    // In the capture phase: the list itself uses Space to toggle selection.
+    views.add_controller(mouse_back);
+    let mouse_fwd = gtk::GestureClick::builder().button(9).build();
+    let weak = Rc::downgrade(&win);
+    mouse_fwd.connect_pressed(move |_, _, _, _| {
+        if let Some(this) = weak.upgrade() {
+            let _ = WidgetExt::activate_action(&this.window, "win.forward", None);
+        }
+    });
+    views.add_controller(mouse_fwd);
+
+    // In the capture phase: Space = Quick Look, BackSpace = Up folder (only when file view has focus, never in text boxes!),
+    // Escape = clear selection / close search, Menu / Shift+F10 = context menu.
     let view_keys = gtk::EventControllerKey::new();
     view_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(&win);
     view_keys.connect_key_pressed(move |_, key, _, state| {
         let Some(this) = weak.upgrade() else { return glib::Propagation::Proceed };
+        if this.text_focus().is_some() {
+            return glib::Propagation::Proceed;
+        }
         let plain = !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK);
         if key == gdk::Key::space && plain {
             this.quick_look();
+            return glib::Propagation::Stop;
+        }
+        if key == gdk::Key::BackSpace && plain {
+            let _ = WidgetExt::activate_action(&this.window, "win.up", None);
+            return glib::Propagation::Stop;
+        }
+        if key == gdk::Key::Escape && plain {
+            if !this.query.borrow().is_empty() {
+                if let Some(sh) = this.shell.upgrade() {
+                    sh.search.set_text("");
+                }
+            } else {
+                this.selection.unselect_all();
+            }
             return glib::Propagation::Stop;
         }
         if key == gdk::Key::Menu || (key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK)) {
@@ -4781,25 +6219,35 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
         }
     });
 
-    // ---- files dropped in from anywhere ----
-    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    // ---- files dropped in from anywhere (sea-phone-view, browser, desktop, or another sea-files window) ----
+    // Dolphin/Nautilus style: only individual target folders, sidebar places, and tabs highlight;
+    // the whole file pane never shows a giant dashed box while dragging.
+    let drop = multi_drop_target();
+    drop.connect_enter(|_, _, _| gdk::DragAction::COPY);
+    drop.connect_motion(|_, _, _| gdk::DragAction::COPY);
     let weak = Rc::downgrade(&win);
     drop.connect_drop(move |target, value, _, _| {
-        let (Some(this), Ok(list)) = (weak.upgrade(), value.get::<gdk::FileList>()) else { return false };
+        let Some(this) = weak.upgrade() else { return false };
+        let raw_paths = extract_drop_paths(value);
+        if raw_paths.is_empty() {
+            return false;
+        }
         if this.in_archive() {
-            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
-            if this.editing().is_none() || paths.is_empty() {
+            if this.editing().is_none() {
                 this.writable();
                 return false;
             }
-            this.add_to_archive(paths);
+            this.add_to_archive(raw_paths);
             return true;
         }
         if !this.writable() {
             return false;
         }
         let dest = this.cwd.borrow().clone();
-        let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).filter(|p| p.parent() != Some(dest.as_path())).collect();
+        let paths: Vec<PathBuf> = raw_paths
+            .into_iter()
+            .filter(|p| p != &dest && !dest.starts_with(p) && p.parent() != Some(dest.as_path()))
+            .collect();
         if paths.is_empty() {
             return false;
         }
@@ -4816,8 +6264,10 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
     for b in [&back_btn, &forward_btn, &up_btn] {
         toolbar.append(b);
     }
-    crumbs.add_css_class("address");
+    crumbs.set_spacing(2);
+    crumbs.set_valign(gtk::Align::Center);
     let crumb_scroll = gtk::ScrolledWindow::builder().child(&crumbs).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).hexpand(true).build();
+    crumb_scroll.add_css_class("address");
     address.add_named(&crumb_scroll, Some("crumbs"));
     address.add_named(&path_entry, Some("entry"));
     toolbar.append(&address);
@@ -4829,7 +6279,7 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
             this.edit_path(true);
         }
     });
-    crumbs.add_controller(click);
+    crumb_scroll.add_controller(click);
     let weak = Rc::downgrade(&win);
     path_entry.connect_activate(move |e| {
         let Some(this) = weak.upgrade() else { return };
@@ -4856,11 +6306,16 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
     path_entry.add_controller(keys);
     let list_btn = icon_button("view_list", "List (Ctrl+2)", "win.view-list");
     let grid_btn = icon_button("grid_view", "Icons (Ctrl+1)", "win.view-grid");
+    let split_btn = icon_button("view_column_2", "Split view (F3)", "win.split");
+    let filter_btn = icon_button("filter_alt", "Quick filter (Ctrl+I)", "win.toggle-filter");
+    let term_btn = icon_button("terminal", "Embedded terminal (F4)", "win.toggle-terminal");
+    let palette_btn = icon_button("manage_search", "Command palette (Ctrl+K)", "win.palette");
     let columns_btn = icon_button("view_column", "Columns", "win.columns");
     let preview_btn = icon_button("right_panel_open", "Preview pane (Alt+P)", "win.toggle-preview");
     list_btn.add_css_class("on");
     preview_btn.add_css_class("on");
-    for b in [&grid_btn, &list_btn, &columns_btn, &preview_btn] {
+    toolbar.append(&git_pill);
+    for b in [&grid_btn, &list_btn, &split_btn, &filter_btn, &term_btn, &palette_btn, &columns_btn, &preview_btn] {
         toolbar.append(b);
     }
 
@@ -4893,6 +6348,7 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
     files_panel.set_hexpand(true);
     files_panel.set_size_request(320, -1);
     files_panel.append(&views);
+    files_panel.append(&filter_bar);
     // A draggable divider, as Finder and Explorer both have. The pane holds its width when the
     // window resizes, and neither side can be crushed.
     let content = gtk::Paned::builder().orientation(gtk::Orientation::Horizontal).start_child(&files_panel).end_child(&preview_pane).wide_handle(true).build();
@@ -4904,6 +6360,7 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
     main.append(&command);
     main.append(&banner);
     main.append(&content);
+    main.append(&term_drawer.root);
     main.append(&jobs);
     main.append(&bar);
     main.set_hexpand(true);
@@ -4939,6 +6396,8 @@ fn build_pane(shell: &Rc<Shell>, start: Option<PathBuf>) -> Rc<Win> {
         mark(&grid_btn, !on_list);
     });
     preview_pane.connect_visible_notify(move |p| mark(&preview_btn, p.is_visible()));
+    filter_bar.connect_visible_notify(move |f| mark(&filter_btn, f.is_visible()));
+    term_drawer.root.connect_visible_notify(move |t| mark(&term_btn, t.is_visible()));
     if std::env::var_os("SEA_FILES_BENCH").is_some() {
         bench(&window, &list_scroll);
     }

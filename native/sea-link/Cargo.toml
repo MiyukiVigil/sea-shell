@@ -1,0 +1,41 @@
+[package]
+name = "sea-link"
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "sea_link"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sea-linkd"
+path = "src/bin/sea-linkd.rs"
+
+[[bin]]
+name = "sea-link-ctl"
+path = "src/bin/sea-link-ctl.rs"
+
+[[bin]]
+name = "sea-cast-view"
+path = "src/bin/sea-cast-view.rs"
+
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+gtk4 = { version = "0.11", package = "gtk4", features = ["v4_14"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+opt-level = 3

@@ -1,0 +1,18 @@
+[Unit]
+Description=Sea Guard — Cross-Device Anti-Doomscroll Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sea-guardd
+Restart=always
+RestartSec=2
+RuntimeDirectory=sea-guard
+RuntimeDirectoryMode=0755
+StateDirectory=sea-guard
+StateDirectoryMode=0700
+ConfigurationDirectory=sea-guard
+ConfigurationDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

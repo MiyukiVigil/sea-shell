@@ -860,7 +860,6 @@ fn daemon() -> i32 {
     let mut retries = 0u32;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
-    let mut published: Option<u64> = snap.get("pid").and_then(|v| v.as_u64());
     let mut snapcache: HashMap<u64, Value> = HashMap::new();
     let mut addrmap: HashMap<String, (u64, String)> = HashMap::new();
 
@@ -944,7 +943,7 @@ fn daemon() -> i32 {
             }
 
             let snap = snapshot_rust(&conn, &reg, addr.as_deref());
-            published = snap.get("pid").and_then(|v| v.as_u64());
+            let published = snap.get("pid").and_then(|v| v.as_u64());
             if let (Some(a), Some(pid)) = (addr.as_ref(), published) {
                 addrmap.insert(
                     a.to_lowercase(),
@@ -991,7 +990,6 @@ fn daemon() -> i32 {
                 let same_len = again.get("menus").and_then(|m| m.as_array()).map(|a| a.len())
                     == snap.get("menus").and_then(|m| m.as_array()).map(|a| a.len());
                 if !same_pid || !same_len {
-                    published = again.get("pid").and_then(|v| v.as_u64());
                     write_snap(&again);
                 }
             }

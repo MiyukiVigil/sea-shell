@@ -186,7 +186,7 @@ pub fn batch_rename(pairs: &[(PathBuf, PathBuf)]) -> Result<usize, String> {
         fs::rename(src, &tmp).map_err(|e| e.to_string())?;
         staged.push((tmp, dest.clone(), src.clone()));
     }
-    for (tmp, dest, src) in &staged {
+    for (tmp, dest, _src) in &staged {
         if fs::rename(tmp, dest).is_err() {
             for (t, _, s) in &staged {
                 let _ = fs::rename(t, s);

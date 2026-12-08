@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MODE_FILE: &str = "/var/lib/sea-fan/mode";
+const CUSTOM_CURVE_FILE: &str = "/var/lib/sea-fan/custom.json";
 const TICK: f64 = 2.0;
 const DEFAULT_MODE: &str = "auto";
 const RISE_TAU: f64 = 20.0;
@@ -58,11 +59,38 @@ extern "C" fn on_stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
 
-fn curve(mode: &str) -> &'static [(f64, f64)] {
+fn load_custom_curve() -> Option<Vec<(f64, f64)>> {
+    let raw = fs::read_to_string(CUSTOM_CURVE_FILE).ok()?;
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for seg in trimmed.split('[').skip(2) {
+        let body = seg.split(']').next()?;
+        let mut nums = body.split(',').filter_map(|s| s.trim().parse::<f64>().ok());
+        if let (Some(t), Some(r)) = (nums.next(), nums.next()) {
+            let ct = t.clamp(40.0, 100.0);
+            let cr = if ct >= 97.0 { r.clamp(6500.0, 8000.0) } else { r.clamp(1800.0, 8000.0) };
+            pts.push((ct, cr));
+        }
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if pts.last().is_some_and(|p| p.0 < 99.0) {
+        pts.push((99.0, 7500.0));
+    }
+    Some(pts)
+}
+
+fn curve(mode: &str) -> Vec<(f64, f64)> {
     match mode {
-        "quiet" => QUIET,
-        "max" => MAX,
-        _ => AUTO,
+        "quiet" => QUIET.to_vec(),
+        "max" => MAX.to_vec(),
+        "custom" => load_custom_curve().unwrap_or_else(|| AUTO.to_vec()),
+        _ => AUTO.to_vec(),
     }
 }
 
@@ -251,7 +279,8 @@ impl Controller {
             }
         }
         self.last_rpm = rpms.clone();
-        let want = lerp(curve(&mode), self.temp);
+        let pts = curve(&mode);
+        let want = lerp(&pts, self.temp);
         if !jumped.is_empty() {
             let peak = jumped.into_iter().fold(0.0, f64::max);
             let held = want + HOLD_SHARE * (peak - want);

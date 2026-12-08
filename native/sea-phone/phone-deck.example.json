@@ -1,0 +1,16 @@
+{
+  "tiles": [
+    {
+      "id": "mute_mic",
+      "label": "Mute Mic",
+      "icon": "mic_off",
+      "command": "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+    },
+    {
+      "id": "color_pick",
+      "label": "Color Pick",
+      "icon": "palette",
+      "command": "sh ~/.config/quickshell/sea-shell/sea-colorpick.sh"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "tech.miyukivigil.seaguard",
+  "description": "Sea Guard Native Messaging Host",
+  "path": "/usr/local/bin/sea-guard-browser-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://REPLACE_WITH_EXTENSION_ID/"]
+}

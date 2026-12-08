@@ -397,7 +397,6 @@ impl Undo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
 

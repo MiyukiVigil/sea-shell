@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sea Phone</string>
+    <string name="accessibility_desc">Allows sea-shell on your Linux desktop to tap, swipe, scroll, press navigation buttons, and type text while screen mirroring.</string>
+    <style name="Theme.SeaPhone" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/sea_accent</item>
+        <item name="colorSecondary">@color/sea_accent</item>
+        <item name="android:windowBackground">@color/sea_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

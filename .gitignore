@@ -7,9 +7,23 @@ __pycache__/
 native/*/target/
 native/antiwebui-spike/
 
+# Android Gradle build outputs
+android/*/.gradle/
+android/*/.kotlin/
+android/*/build/
+android/*/app/build/
+android/*/local.properties
+
+# Cloud Worker build/dependency artifacts
+cloud/*/node_modules/
+cloud/*/.wrangler/
+
 # Local editor / UI capture scratch artifacts
 .cursor/
+.cursor-screenshots/
+.claude/
 .ui-capture/
+.pytest_cache/
 
 # local notes for whoever continues the release; not part of the project
 HANDOFF-7.0.md

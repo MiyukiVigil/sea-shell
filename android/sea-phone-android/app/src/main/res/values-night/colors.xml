@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sea_bg">#0F1017</color>
+    <color name="sea_card">#171924</color>
+    <color name="sea_sunken">#222536</color>
+    <color name="sea_accent">#6C74D6</color>
+    <color name="sea_accent_deep">#4C54AA</color>
+    <color name="sea_accent_wash">#262B4D</color>
+    <color name="sea_accent_ink">#FFFFFF</color>
+    <color name="sea_ink">#F2F3FA</color>
+    <color name="sea_ink2">#9FA4BD</color>
+    <color name="sea_ink3">#727791</color>
+    <color name="sea_rule">#24FFFFFF</color>
+    <color name="sea_ok">#34D399</color>
+    <color name="sea_ok_wash">#14382A</color>
+    <color name="sea_warn">#FBBF24</color>
+    <color name="sea_warn_wash">#3B2D12</color>
+    <color name="sea_danger">#F87171</color>
+    <color name="sea_danger_wash">#3B1B20</color>
+</resources>

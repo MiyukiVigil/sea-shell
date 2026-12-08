@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sky background -->
+    <path
+        android:fillColor="#C9CCFF"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Warm horizon glow -->
+    <path
+        android:fillColor="#F6C9DC"
+        android:pathData="M0,44h108v24h-108z" />
+    <!-- Moon -->
+    <path
+        android:fillColor="#FFF6F2"
+        android:pathData="M72,42m-14,0a14,14 0,1 1,28 0a14,14 0,1 1,-28 0" />
+    <!-- Sea wave 1 -->
+    <path
+        android:fillColor="#9AA1EA"
+        android:pathData="M0,58 Q27,50 54,58 T108,58 L108,108 L0,108 Z" />
+    <!-- Sea wave 2 -->
+    <path
+        android:fillColor="#7179CF"
+        android:pathData="M0,70 Q27,62 54,70 T108,70 L108,108 L0,108 Z" />
+    <!-- Sea wave 3 -->
+    <path
+        android:fillColor="#535A92"
+        android:pathData="M0,84 Q27,76 54,84 T108,84 L108,108 L0,108 Z" />
+    <!-- Phone silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,28 L52,28 C54.2,28 56,29.8 56,32 L56,64 C56,66.2 54.2,68 52,68 L34,68 C31.8,68 30,66.2 30,64 L30,32 C30,29.8 31.8,28 34,28 Z M34,33 L34,61 L52,61 L52,33 Z" />
+</vector>
