@@ -29,6 +29,7 @@ class UninstallRestoreTests(unittest.TestCase):
             script.write_text(source)
             command = '''source "$TEST_DEFINITIONS"
 SCRIPT_DIR="$TEST_REPO"
+sudo() { :; }
 pkill() { :; }
 kill() { :; }
 fc-cache() { :; }

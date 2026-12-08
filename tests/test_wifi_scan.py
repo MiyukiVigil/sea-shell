@@ -3,7 +3,8 @@ from pathlib import Path
 from PySide6.QtQml import QJSEngine
 from test_clipboard import APP
 
-SOURCE=(Path(__file__).resolve().parents[1]/'quickshell/ui/shell.qml').read_text()
+_ui = Path(__file__).resolve().parents[1] / 'quickshell' / 'ui'
+SOURCE = (_ui / 'ShellMain.qml' if (_ui / 'ShellMain.qml').exists() else _ui / 'shell.qml').read_text()
 PARSER=SOURCE.split('stdout: StdioCollector { id: wifiOut; onStreamFinished: {',1)[1].split('\n        } }',1)[0]
 class WifiScanTests(unittest.TestCase):
     def parse(self,lines):

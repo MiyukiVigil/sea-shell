@@ -3,6 +3,9 @@ import os
 os.environ['QT_QPA_PLATFORM']='offscreen'
 os.environ['QT_QPA_PLATFORMTHEME']=''
 os.environ['QT_STYLE_OVERRIDE']='Fusion'
+_QML_STUBS = str((os.path.dirname(os.path.abspath(__file__)) + '/fixtures/qml-stubs'))
+os.environ['QML2_IMPORT_PATH'] = _QML_STUBS + (':' + os.environ['QML2_IMPORT_PATH'] if os.environ.get('QML2_IMPORT_PATH') else '')
+os.environ['QML_IMPORT_PATH'] = _QML_STUBS + (':' + os.environ['QML_IMPORT_PATH'] if os.environ.get('QML_IMPORT_PATH') else '')
 import importlib.util
 from pathlib import Path
 import tempfile

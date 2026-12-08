@@ -21,6 +21,7 @@ class MigrationTests(unittest.TestCase):
 SCRIPT_DIR="$TEST_REPO"
 NO_DEPS=1
 NO_HUBMOON=1
+sudo() { :; }
 check_deps() { :; }
 fc-cache() { :; }
 gsettings() { if [ "$1" = get ]; then printf "'Cantarell 11'\\n"; fi; }

@@ -536,6 +536,99 @@ class GamingTests(unittest.TestCase):
         self.assertEqual(stats['fps_avg'], 55)
         self.assertEqual(stats['fps_1pct_low'], 50)
 
+    def test_fps_stats_from_modern_mangohud_csv(self):
+        log_dir = self.cfg / 'mangohud-logs'
+        log_dir.mkdir()
+        (log_dir / 'game_summary.csv').write_text('summary,ignored\n')
+        csv_path = log_dir / 'game_2026-11-26.csv'
+        csv_path.write_text(
+            'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
+            'Steam Runtime 4,i5-12500H,RTX 3060,16062048,7.3.6,,performance\n'
+            'fps,frametime,cpu_load,gpu_load\n'
+            '120.0,8.33,40,80\n'
+            '100.0,10.0,42,82\n'
+            '80.0,12.5,45,85\n'
+        )
+        stats = gaming._fps_stats_since(0)
+        self.assertEqual(stats['fps_avg'], 100)
+        self.assertEqual(stats['fps_1pct_low'], 80)
+
+    def test_silent_mangohud_and_nvidia_profile_env(self):
+        prof = {'mangohud': False, 'mh_silent': True, 'mh_fps': '90', 'nvidia_prime': True, 'nvidia_low_latency': True, 'env': {'PROTON_USE_NTSYNC': '1'}}
+        env = {}
+        use_mh, silent_mh = gaming._apply_profile_env(prof, env)
+        self.assertTrue(use_mh)
+        self.assertTrue(silent_mh)
+        self.assertIn('no_display', env['MANGOHUD_CONFIG'])
+        self.assertIn('autostart_log=1', env['MANGOHUD_CONFIG'])
+        self.assertEqual(env['__NV_PRIME_RENDER_OFFLOAD'], '1')
+        self.assertEqual(env['__GL_MaxFramesAllowed'], '1')
+        self.assertEqual(env['PROTON_USE_NTSYNC'], '1')
+
+    def test_runner_vdf_parse_and_storage_clean(self):
+        ct = self.home / '.local/share/Steam/compatibilitytools.d/dwproton'
+        ct.mkdir(parents=True)
+        (ct / 'compatibilitytool.vdf').write_text(
+            '"compatibilitytools" { "compat_tools" { "dwproton" { "display_name" "dwproton" } } }\n'
+        )
+        runners = gaming.list_runners()
+        self.assertTrue(any(r['id'] == 'dwproton' for r in runners))
+
+        log_dir = self.cfg / 'mangohud-logs'
+        log_dir.mkdir(exist_ok=True)
+        (log_dir / 'old.csv').write_text('fps,frametime\n60,16.6\n')
+        st = gaming.storage_info()
+        self.assertGreater(st['mangohud_logs_bytes'], 0)
+        res = gaming.clean_cache('logs')
+        self.assertTrue(res['ok'])
+        self.assertGreater(res['freed_bytes'], 0)
+
+    def test_collections_and_gallery_safety_and_retroarch_discovery(self):
+        gaming.set_collection('570', 'Playing')
+        lib = gaming.library()
+        dota = next(g for g in lib if g['appid'] == '570')
+        self.assertEqual(dota['collection'], 'Playing')
+        gaming.set_collection('570', '')
+        self.assertEqual(next(g for g in gaming.library() if g['appid'] == '570')['collection'], '')
+
+        # Gallery delete must refuse paths outside Pictures/Videos
+        outside = self.home / 'secret.txt'
+        outside.write_text('keep')
+        self.assertFalse(gaming.gallery_delete(str(outside))['ok'])
+        self.assertTrue(outside.exists())
+
+        shot_dir = self.home / 'Pictures/Screenshots'
+        shot_dir.mkdir(parents=True)
+        shot = shot_dir / 'clip.png'
+        shot.write_bytes(b'PNG')
+        self.assertTrue(gaming.gallery_delete(str(shot))['ok'])
+        self.assertFalse(shot.exists())
+
+        # RetroArch playlist auto-discovery
+        rom = self.home / 'ROMS/SuperMetroid.sfc'
+        rom.parent.mkdir(parents=True)
+        rom.write_bytes(b'ROM')
+        pl = self.home / '.config/retroarch/playlists/SNES.lpl'
+        pl.parent.mkdir(parents=True)
+        pl.write_text(json.dumps({'items': [{'path': str(rom), 'label': 'Super Metroid', 'core_path': 'DETECT'}]}))
+        emus = gaming._emulator_games()
+        self.assertEqual(len(emus), 1)
+        self.assertEqual(emus[0]['name'], 'Super Metroid')
+        self.assertEqual(emus[0]['source'], 'emulator')
+
+    def test_gamescope_disables_wsi_layer_and_external_launchers_do_not_inherit_gamescope(self):
+        env = {'PROTON_ENABLE_WAYLAND': '1'}
+        with patch.object(gaming.shutil, 'which', lambda n: '/bin/' + n):
+            cmd = gaming._gamescope_cmd('-W 1920 -H 1080 -f --', ['game'], env)
+        self.assertEqual(cmd[0], 'gamescope')
+        self.assertEqual(env.get('DISABLE_GAMESCOPE_WSI'), '1')
+        self.assertNotIn('PROTON_ENABLE_WAYLAND', env)
+
+        gaming.defaults_patch({'gamescope': '-W 1920 -H 1080 -f --'})
+        self.assertEqual(gaming.profile_for('570')['gamescope'], '-W 1920 -H 1080 -f --')
+        self.assertEqual(gaming.profile_for('twintail:abc')['gamescope'], '')
+        self.assertEqual(gaming.profile_for('heroic:legendary:foo')['gamescope'], '')
+
 
 if __name__ == '__main__':
     unittest.main()
