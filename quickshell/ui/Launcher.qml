@@ -48,6 +48,21 @@ Scope {
     readonly property string gamingScript: Qt.resolvedUrl("sea-gaming.py").toString().replace("file://", "")
     readonly property string githubScript: Qt.resolvedUrl("sea-github.py").toString().replace("file://", "")
     readonly property string bottleScript: Qt.resolvedUrl("sea-bottle.py").toString().replace("file://", "")
+    readonly property string snippetScript: Qt.resolvedUrl("sea-snippets.py").toString().replace("file://", "")
+    property var snippetItems: []
+    Process {
+        id: snippetLoadProc
+        running: true
+        command: ["python3", root.snippetScript, "list"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var j = JSON.parse(text.trim() || "{}");
+                    if (j && j.ok && Array.isArray(j.snippets)) root.snippetItems = j.snippets;
+                } catch (e) {}
+            }
+        }
+    }
     readonly property string clipThumbDir: "/tmp/sea-clip-thumbs"
     property int clipThumbTick: 0
     property var bottleHits: []
@@ -57,12 +72,21 @@ Scope {
     property bool held: false
 
     function open(prefix) {
+        var p = prefix || "";
         Hyprland.refreshToplevels()
         clipProc.running = true
         clipThumbProc.running = true
         apProc.running = true
-        field.text = prefix || ""; root.query = prefix || ""; root.sel = 0
-        root.shown = true
+        var unchanged = (field.text === p && root.query === p);
+        field.text = p;
+        root.sel = 0;
+        if (unchanged) {
+            root.refresh(false);
+            root._scheduleAsyncForQuery(p);
+        }
+        list.positionViewAtBeginning();
+        detailFlick.contentY = 0;
+        root.shown = true;
     }
     function toggle() { root.shown ? close() : open("") }
     function close() { root.shown = false }
@@ -72,11 +96,11 @@ Scope {
     Timer { id: holdTimer; interval: Tok.reducedMotion ? 0 : 170
         onTriggered: { root.held = false; field.text = ""; root.query = "" } }
 
-    // ---------- sea-shell surface tokens ----------
-    readonly property color cardEdge:  Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
+    // ---------- Tok v2 sea-shell surface tokens ----------
+    readonly property color cardEdge:  Tok.hairline
     readonly property color cardSheen: Tok.light ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(1, 1, 1, 0.05)
-    readonly property color rowHover:  Tok.alpha(Tok.ink, Tok.light ? 0.05 : 0.075)
-    readonly property real  paneRad:   Math.min(16, Tok.r + 4)
+    readonly property color rowHover:  Tok.wellFill
+    readonly property real  paneRad:   Tok.rPod
 
     QtObject {
         id: theme
@@ -323,7 +347,11 @@ Scope {
         {l:"Workspace Sessions",s:"save & launch app bundles · SUPER+ALT+L", i:"workspaces", c:"qs -c sea-shell ipc call sessions toggle"},
         {l:"Clipboard & Emoji",s:"visual history & pins · SUPER+V",     i:"content_paste", c:"qs -c sea-shell ipc call clipboard toggle"},
         {l:"PiP Snap Window", s:"float & pin corner · SUPER+ALT+P",     i:"picture_in_picture_alt", c:"sh ~/.config/quickshell/sea-shell/sea-win-layout.sh pip"},
-        {l:"Focus Float 75%", s:"center active window · SUPER+ALT+F",   i:"center_focus_strong", c:"sh ~/.config/quickshell/sea-shell/sea-win-layout.sh focus"},
+        {l:"Snap Zones",      s:"visual halves/thirds/quadrants · SUPER+ALT+Z", i:"grid_view",       c:"qs -c sea-shell ipc call snap toggle"},
+        {l:"App Menu Search", s:"search focused app menus · SUPER+/",   i:"menu_open",               c:"qs -c sea-shell ipc call appmenuhud toggle"},
+        {l:"Focus Float 75%", s:"center active window · SUPER+ALT+F",   i:"center_focus_strong",     c:"sh ~/.config/quickshell/sea-shell/sea-win-layout.sh focus"},
+        {l:"Focus Reef",      s:"Pomodoro deep-work timer · SUPER+ALT+D", i:"self_improvement",      c:"qs -c sea-shell ipc call focusreef toggle"},
+        {l:"Game Mini HUD",   s:"click-through telemetry pill · SUPER+ALT+H", i:"speed",             c:"qs -c sea-shell ipc call gamehud toggle"},
         {l:"Screen Ruler",    s:"measure pixels & aspect · SUPER+ALT+R",i:"straighten",          c:"qs -c sea-shell ipc call ruler toggle"},
         {l:"OCR & Translate", s:"screen region translate · SUPER+SHIFT+T", i:"translate",        c:"qs -c sea-shell ipc call translate ocr"},
         {l:"Cast a bottle",   s:"delayed reminder · launcher !note", i:"sailing",     c:"qs -c sea-shell ipc call launcher bottle"},
@@ -342,11 +370,14 @@ Scope {
         return ql === ":kill" || ql.startsWith(":kill ");
     }
     Timer { id: killDebounce; interval: 100; onTriggered: {
+        if (!root.killMode(root.query)) return;
+        killProc.forQuery = root.query;
         killProc.running = false;
         killProc.running = true;
     } }
     Process {
         id: killProc
+        property string forQuery: ""
         command: ["sh", "-c", "ps -u \"$USER\" -o pid=,pcpu=,rss=,comm= --sort=-pcpu 2>/dev/null | head -60"]
         stdout: StdioCollector { id: killOut; onStreamFinished: {
             var out = [], lines = killOut.text.trim().split("\n");
@@ -358,23 +389,31 @@ Scope {
                 out.push({ pid: pid, cpu: f[1], rss: Math.round(parseInt(f[2]) / 1024), name: f.slice(3).join(" ") });
             }
             root.killHits = out;
-            if (root.killMode(root.query)) root.refresh();
+            if (root.killMode(root.query)) root.refresh(true);
         } }
     }
 
     // ---------- async file search (~ mode, debounced) ----------
-    Timer { id: fdDebounce; interval: 140; onTriggered: {
+    property bool fileSearching: false
+    Timer { id: fdDebounce; interval: 200; onTriggered: {
+        if (!(root.query.startsWith("~") || root.query.startsWith("/"))) return;
         var q = root.query.slice(1).trim();
-        if (q === "") { root.fileHits = []; return }
+        if (q === "") { root.fileHits = []; root.fileSearching = false; root.refresh(true); return }
+        root.fileSearching = true;
+        fdProc.forQuery = root.query;
         fdProc.running = false;
         fdProc.command = ["sh","-c","cd \"$HOME\" && fd -i --max-results 28 -E '.cache' -E 'node_modules' -- " + "'" + q.replace(/'/g,"'\\''") + "'" + " 2>/dev/null"];
         fdProc.running = true;
     } }
     Process { id: fdProc
+        property string forQuery: ""
         stdout: StdioCollector { id: fdOut; onStreamFinished: {
+            if (fdProc.forQuery !== root.query) return;
             var out = [];
             fdOut.text.split("\n").forEach(l => { if (l.trim() !== "") out.push(l) });
-            root.fileHits = out; root.refresh();
+            root.fileHits = out;
+            root.fileSearching = false;
+            root.refresh(true);
         } } }
 
     // ---------- clipboard history (; mode) ----------
@@ -382,18 +421,23 @@ Scope {
         stdout: StdioCollector { id: clipOut; onStreamFinished: {
             var out = [];
             clipOut.text.split("\n").forEach(l => { if (l.indexOf("\t") > 0) out.push(l) });
-            root.clipLines = out; if (root.query.startsWith(";")) root.refresh();
+            root.clipLines = out; if (root.query.startsWith(";")) root.refresh(true);
         } } }
 
     Timer { id: gameSearchDebounce; interval: 140; onTriggered: {
+        if (!root.gamesMode(root.query)) return;
         var gq = root.query.slice(1).trim();
+        gameSearchProc.forQuery = root.query;
+        gameSearchProc.running = false;
         gameSearchProc.command = ["python3", root.gamingScript, "search", gq, "--limit", "28"];
         gameSearchProc.running = true;
     } }
     Process { id: gameSearchProc
+        property string forQuery: ""
         stdout: StdioCollector { id: gameOut; onStreamFinished: {
+            if (gameSearchProc.forQuery !== root.query) return;
             try { root.gameHits = JSON.parse(gameOut.text.trim()) || []; } catch (e) { root.gameHits = []; }
-            if (root.gamesMode(root.query)) root.refresh();
+            if (root.gamesMode(root.query)) root.refresh(true);
         } } }
 
     function githubMode(q) {
@@ -401,15 +445,20 @@ Scope {
         return q === "gh" || q.startsWith("gh ");
     }
     Timer { id: ghSearchDebounce; interval: 140; onTriggered: {
+        if (!root.githubMode(root.query)) return;
         var ql = root.query.toLowerCase();
         var gq = ql.length >= 3 && ql[2] === " " ? root.query.slice(3).trim() : "";
+        ghSearchProc.forQuery = root.query;
+        ghSearchProc.running = false;
         ghSearchProc.command = ["python3", root.githubScript, "search", gq];
         ghSearchProc.running = true;
     } }
     Process { id: ghSearchProc
+        property string forQuery: ""
         stdout: StdioCollector { id: ghOut; onStreamFinished: {
+            if (ghSearchProc.forQuery !== root.query) return;
             try { root.ghHits = JSON.parse(ghOut.text.trim()) || []; } catch (e) { root.ghHits = []; }
-            if (root.githubMode(root.query)) root.refresh();
+            if (root.githubMode(root.query)) root.refresh(true);
         } } }
 
     function bottleMode(q) {
@@ -422,7 +471,7 @@ Scope {
                 var j = JSON.parse(bottleOut.text.trim() || "{}") || {};
                 root.bottleHits = j.floating || [];
             } catch (e) { root.bottleHits = []; }
-            if (root.bottleMode(root.query)) root.refresh();
+            if (root.bottleMode(root.query)) root.refresh(true);
         } } }
 
     Process { id: clipThumbProc
@@ -475,11 +524,34 @@ Scope {
     }
 
     // ---------- build the result list for the current query ----------
-    function refresh() {
+    function _scheduleAsyncForQuery(q) {
+        killDebounce.stop();
+        fdDebounce.stop();
+        gameSearchDebounce.stop();
+        ghSearchDebounce.stop();
+        if (root.killMode(q)) {
+            killDebounce.restart();
+        } else if (q.startsWith("~") || q.startsWith("/")) {
+            if (q.slice(1).trim() === "") {
+                root.fileHits = [];
+                root.fileSearching = false;
+            } else {
+                root.fileSearching = true;
+                fdDebounce.restart();
+            }
+        } else if (root.gamesMode(q)) {
+            gameSearchDebounce.restart();
+        } else if (root.githubMode(q)) {
+            ghSearchDebounce.restart();
+        } else if (root.bottleMode(q)) {
+            if (!bottleListProc.running) bottleListProc.running = true;
+        }
+    }
+
+    function refresh(preserveSel) {
         var q = root.query, out = [], i;
         if (root.killMode(q)) {
             var kq = q.slice(5).trim();
-            killDebounce.restart();
             for (i = 0; i < root.killHits.length; i++) {
                 var kp = root.killHits[i];
                 var km = kq === "" ? { score: 0, pos: [] } : fuzzy(kq, kp.name + " " + kp.pid);
@@ -502,12 +574,16 @@ Scope {
             var r = calc(q.slice(1));
             out = [{type:"calc", title: r !== null ? "= " + esc(r) : "…", sub: r !== null ? "⏎ copy result" : "keep typing", mi:"calculate", exec:r}];
         } else if (q.startsWith("~") || q.startsWith("/")) {
-            fdDebounce.restart();
             for (i=0;i<root.fileHits.length;i++) {
                 var p = root.fileHits[i];
                 out.push({type:"file", title:esc(p.split("/").pop()), sub:"~/" + esc(p), mi: p.indexOf(".")<0 ? "folder" : "description", exec:p});
             }
-            if (!out.length) out = [{type:"hint", title:"Search files in ~", sub:"powered by fd — keep typing", mi:"folder_open"}];
+            if (!out.length) out = [{
+                type: "hint",
+                title: root.fileSearching ? "Searching…" : "Search files in ~",
+                sub: root.fileSearching ? "fd is looking through your home folder" : "powered by fd — keep typing",
+                mi: root.fileSearching ? "hourglass_empty" : "folder_open"
+            }];
         } else if (q.startsWith(";")) {
             var cq = q.slice(1).trim();
             for (i=0;i<root.clipLines.length;i++) {
@@ -523,7 +599,6 @@ Scope {
             if (!out.length) out = [{type:"hint", title:"Clipboard history", sub: root.clipLines.length ? "no match" : "history is empty", mi:"content_paste"}];
         } else if (root.gamesMode(q)) {
             var gq = q.slice(1).trim();
-            gameSearchDebounce.restart();
             for (i = 0; i < root.gameHits.length; i++) {
                 var gg = root.gameHits[i];
                 var sub = gg.seconds > 0 ? Math.round(gg.seconds / 60) + " min played" : "Steam · appid " + gg.appid;
@@ -535,7 +610,6 @@ Scope {
         } else if (root.githubMode(q)) {
             var ghql = q.toLowerCase();
             var ghq = ghql.length >= 3 && ghql[2] === " " ? q.slice(3).trim() : "";
-            ghSearchDebounce.restart();
             for (i = 0; i < root.ghHits.length; i++) {
                 var h = root.ghHits[i];
                 if (h.type === "hint") {
@@ -550,7 +624,6 @@ Scope {
             if (!out.length) out = [{ type: "hint", title: "GitHub", sub: ghq === "" ? "loading…" : "no match", mi: "commit" }];
         } else if (root.bottleMode(q)) {
             var note = q.slice(1).trim();
-            bottleListProc.running = true;
             if (note !== "") {
                 out.push({ type: "bottle", title: "Cast bottle", sub: "\"" + note + "\" · washes up in 20 min–6 h",
                            mi: "sailing", exec: note });
@@ -584,6 +657,22 @@ Scope {
                 var m = aq==="" ? {score:0,pos:[]} : fuzzy(aq, a.l);
                 if (m) out.push({type:"act", title:highlight(a.l, m.pos), sub:a.s, mi:a.i, exec:a.c, warn:!!a.warn});
             });
+        } else if (q.startsWith(",")) {
+            var sq = q.slice(1).trim().toLowerCase();
+            for (var si = 0; si < root.snippetItems.length; si++) {
+                var sn = root.snippetItems[si];
+                var hay = ((sn.trigger || "") + " " + (sn.label || "") + " " + (sn.body || "")).toLowerCase();
+                if (sq === "" || hay.indexOf(sq) >= 0) {
+                    out.push({
+                        type: "act",
+                        title: "," + esc(sn.trigger || "") + "  —  " + esc(sn.label || ""),
+                        sub: "⏎ expand & copy: " + esc((sn.body || "").slice(0, 48)),
+                        mi: "bolt",
+                        exec: "python3 \"" + root.snippetScript + "\" expand \"" + (sn.trigger || "") + "\" | wl-copy && notify-send 'Snippet copied' '," + (sn.trigger || "") + "'"
+                    });
+                }
+            }
+            if (!out.length) out = [{ type: "hint", title: "Quick Snippets (,trigger)", sub: "Edit ~/.config/sea-shell/snippets.json · supports {date} {time} {iso} {clip}", mi: "bolt" }];
         } else if (q.startsWith(".")) {
             var eq = q.slice(1).trim().toLowerCase();
             for (var ei = 0; ei < root.emojiDB.length && out.length < 48; ei++) {
@@ -607,7 +696,15 @@ Scope {
                 out.push({type:"calc", title: "= " + esc(conv), sub: "⏎ copy result", mi:"currency_exchange", exec:conv});
             }
 
-            root.settingsMatches(q).forEach(function(hit) { out.push(hit) });
+            var setHits = root.settingsMatches(q);
+            var ql = q.toLowerCase().trim();
+            var directSettings = [], secondarySettings = [];
+            for (i = 0; i < setHits.length; i++) {
+                var sh = setHits[i];
+                if (ql !== "" && root.plain(sh.title).toLowerCase().indexOf(ql) >= 0) directSettings.push(sh);
+                else secondarySettings.push(sh);
+            }
+
             var apps = DesktopEntries.applications.values, scored = [];
             for (i=0;i<apps.length;i++) {
                 var a = apps[i]; if (a.noDisplay) continue;
@@ -637,17 +734,60 @@ Scope {
                     top:win, ws:String(ws), wtitle:title, cls:cls, wicon: went ? went.icon : ""});
             }
             windowHits.sort((a,b) => b.score - a.score);
+            // Direct setting title matches (e.g. "wifi", "display") come first; keyword-only
+            // setting hits (e.g. "steam" -> Gaming) sit after direct app/window hits.
+            directSettings.forEach(function(hit) { out.push(hit) });
             windowHits.forEach(w => out.push(w));
             scored.forEach(s => out.push({type:"app", title:highlight(s.e.name, s.pos),
                 sub: esc(s.e.genericName || s.e.comment || ""), entry:s.e, fav: frecency(s.e.id) > 2}));
+            secondarySettings.forEach(function(hit) { out.push(hit) });
         }
+        // Only preserve selection across async refreshes for the same query; when the user types
+        // a new query, snap cleanly to #0 and top of list so search never jumps around.
+        var newSel = 0;
+        if (preserveSel) {
+            var prev = root.results[root.sel] || null;
+            if (prev) {
+                for (var pi = 0; pi < out.length; pi++) {
+                    var cand = out[pi];
+                    if (!cand || cand.type !== prev.type) continue;
+                    if (prev.exec !== undefined && cand.exec === prev.exec) { newSel = pi; break; }
+                    if (prev.address && cand.address === prev.address) { newSel = pi; break; }
+                    if (prev.entry && cand.entry && prev.entry.id === cand.entry.id) { newSel = pi; break; }
+                    if (prev.pid && cand.pid === prev.pid) { newSel = pi; break; }
+                    if (prev.tab !== undefined && cand.tab === prev.tab) { newSel = pi; break; }
+                    if (prev.type === "hint" && cand.type === "hint") { newSel = pi; break; }
+                }
+            }
+        }
+        var savedY = preserveSel ? list.contentY : 0;
         root.results = out;
-        root.sel = 0;
+        root.sel = Math.min(newSel, Math.max(0, out.length - 1));
+        if (!preserveSel) {
+            list.positionViewAtBeginning();
+        } else {
+            list.contentY = Math.min(savedY, Math.max(0, list.contentHeight - list.height));
+        }
     }
-    onQueryChanged: refresh()
-    Component.onCompleted: refresh()
+    onQueryChanged: {
+        root._scheduleAsyncForQuery(root.query);
+        root.refresh(false);
+    }
+    Component.onCompleted: refresh(false)
     Connections { target: DesktopEntries.applications; ignoreUnknownSignals: true
-        function onValuesChanged() { root.refresh() } }
+        function onValuesChanged() { root.refresh(true) } }
+
+    function launchDesktopEntry(entry) {
+        if (!entry) return;
+        var cmd = entry.command;
+        if (!entry.runInTerminal && cmd && cmd.length > 0) {
+            var argv = ["systemd-run", "--user", "--scope", "--quiet", "--slice=app.slice", "--"];
+            for (var i = 0; i < cmd.length; i++) argv.push("" + cmd[i]);
+            Quickshell.execDetached(argv);
+        } else {
+            entry.execute();
+        }
+    }
 
     // ---------- activate ----------
     function activate(idx, force) {
@@ -660,7 +800,7 @@ Scope {
         }
         if (r.type === "color") { root.copyText(r.hex); root.close(); return; }
         if (r.type === "window") Hyprland.dispatch("hl.dsp.focus({ window = 'address:" + r.address + "' })");
-        if (r.type === "app")  { bump(r.entry.id); r.entry.execute() }
+        if (r.type === "app")  { bump(r.entry.id); root.launchDesktopEntry(r.entry) }
         if (r.type === "run")  Quickshell.execDetached(["sh","-c",r.exec])
         if (r.type === "term") Quickshell.execDetached(["kitty","--hold","sh","-c",r.exec])
         if (r.type === "calc" || r.type === "emoji") root.copyText(r.exec)
@@ -736,7 +876,7 @@ Scope {
     property string peekText: ""
     property string peekFor: ""
     property string peekImage: ""
-    Timer { id: peekDebounce; interval: 90; onTriggered: {
+    Timer { id: peekDebounce; interval: 140; onTriggered: {
         var c = root.cur; root.peekText = ""; root.peekImage = "";
         if (!c || !root.shown) return;
         var key = c.type + ":" + c.exec;
@@ -758,7 +898,10 @@ Scope {
             if (peekOut.text.indexOf("IMG:") === 0) root.peekImage = Tok.fileUrl(peekOut.text.slice(4));
             else root.peekText = peekOut.text;
         } } }
-    onCurChanged: peekDebounce.restart()
+    onCurChanged: {
+        detailFlick.contentY = 0;
+        peekDebounce.restart();
+    }
 
     component DetailBtn: Rectangle {
         id: dbtn
@@ -767,14 +910,12 @@ Scope {
         property bool primary: false
         property bool danger: false
         signal tapped()
-        height: 32
-        width: dbRow.implicitWidth + 24
-        radius: Tok.r
+        height: 34
+        width: dbRow.implicitWidth + 26
+        radius: 17
         color: dbtn.danger ? (dbMa.containsMouse ? Tok.crit : Tok.critWash)
              : dbtn.primary ? (dbMa.containsMouse ? Qt.lighter(Tok.accent, 1.08) : Tok.accent)
-             : (dbMa.containsMouse ? Tok.raised : Tok.sunken)
-        border.width: dbtn.primary ? 0 : 1
-        border.color: dbtn.danger ? Tok.alpha(Tok.crit, 0.35) : root.cardEdge
+             : (dbMa.containsMouse ? Tok.primaryContainer : Tok.podFill)
         scale: dbMa.pressed ? 0.97 : 1
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
@@ -785,13 +926,13 @@ Scope {
             Text {
                 visible: dbtn.icon !== ""
                 anchors.verticalCenter: parent.verticalCenter
-                text: dbtn.icon; font.family: "Material Symbols Outlined"; font.pixelSize: 16
-                color: dbtn.primary ? Tok.accentInk : (dbtn.danger ? (dbMa.containsMouse ? "white" : Tok.crit) : Tok.ink2)
+                text: dbtn.icon; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 16
+                color: dbtn.primary ? Tok.accentInk : (dbtn.danger ? (dbMa.containsMouse ? "white" : Tok.crit) : (dbMa.containsMouse ? Tok.containerInk : Tok.ink2))
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: dbtn.label; font.family: Tok.sans; font.pixelSize: 12; font.weight: Font.DemiBold
-                color: dbtn.primary ? Tok.accentInk : (dbtn.danger ? (dbMa.containsMouse ? "white" : Tok.crit) : Tok.ink)
+                color: dbtn.primary ? Tok.accentInk : (dbtn.danger ? (dbMa.containsMouse ? "white" : Tok.crit) : (dbMa.containsMouse ? Tok.containerInk : Tok.ink))
             }
         }
         MouseArea { id: dbMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dbtn.tapped() }
@@ -801,11 +942,9 @@ Scope {
         property string text: ""
         height: 20
         width: kcTxt.implicitWidth + 10
-        radius: 5
-        color: Tok.sunken
-        border.width: 1
-        border.color: root.cardEdge
-        Text { id: kcTxt; anchors.centerIn: parent; text: parent.text; font.family: Tok.mono; font.pixelSize: 10; color: Tok.ink3 }
+        radius: 6
+        color: Tok.wellFill
+        Text { id: kcTxt; anchors.centerIn: parent; text: parent.text; font.family: Tok.mono; font.pixelSize: 10; font.weight: Font.Medium; color: Tok.ink3 }
     }
 
     PanelWindow {
@@ -820,92 +959,92 @@ Scope {
         exclusionMode: ExclusionMode.Ignore
         onVisibleChanged: if (visible) field.forceActiveFocus()
 
-        Rectangle { anchors.fill: parent; color: Qt.rgba(0,0,0,0.35); opacity: card.openF
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0,0,0,0.34); opacity: card.openF
             MouseArea { anchors.fill: parent; onClicked: root.close() } }
 
-        Rectangle {
+        Glass {
             id: card
-            width: 900; height: 556
+            sheet: true
+            width: 900; height: 564
             anchors.horizontalCenter: parent.horizontalCenter
             y: Math.max(24, (parent.height - height * win.ui) * 0.28)
-            radius: Tok.rCard
-            color: Tok.bg
-            border.width: 1; border.color: Tok.alpha(Tok.ink, Tok.light ? 0.12 : 0.14)
+            radius: Tok.rDrop
 
             readonly property real openF: launcherMotion.progress
             opacity: openF
+            layer.enabled: opacity > 0 && opacity < 1
             enabled: root.shown
             transformOrigin: Item.Top
             scale: win.ui * (0.97 + 0.03 * openF)
             transform: Translate { y: -12 * (1 - card.openF) }
 
-            Rectangle { anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 1; leftMargin: parent.radius; rightMargin: parent.radius }
-                height: 1; color: root.cardSheen }
-
-            // ---------- search header ----------
+            // ---------- search header (pill search well) ----------
             Item {
                 id: head
-                width: parent.width; height: 60
+                width: parent.width; height: 64
                 Rectangle {
-                    id: lensBox
-                    width: 34; height: 34; radius: Tok.r
-                    anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
-                    color: root.modeKey === ":kill " ? Tok.critWash : Tok.accentWash
-                    Text {
-                        anchors.centerIn: parent; text: root.modeIcon
-                        font.family: "Material Symbols Outlined"; font.pixelSize: 20
-                        color: root.modeKey === ":kill " ? Tok.crit : Tok.accent
+                    anchors { fill: parent; leftMargin: 14; rightMargin: 14; topMargin: 12; bottomMargin: 6 }
+                    radius: 23
+                    color: Tok.wellFill
+                    Rectangle {
+                        id: lensBox
+                        width: 34; height: 34; radius: 17
+                        anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
+                        color: root.modeKey === ":kill " ? Tok.critWash : Tok.primaryContainer
+                        Text {
+                            anchors.centerIn: parent; text: root.modeIcon
+                            font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 19
+                            color: root.modeKey === ":kill " ? Tok.crit : Tok.containerInk
+                        }
+                    }
+                    TextInput {
+                        id: field
+                        anchors { left: lensBox.right; leftMargin: 12; right: clearBtn.visible ? clearBtn.left : parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                        color: Tok.ink; font.pixelSize: 16; font.family: Tok.sans
+                        selectionColor: Tok.alpha(Tok.accent, 0.35); selectedTextColor: Tok.ink
+                        clip: true
+                        onTextChanged: root.query = text
+                        Text { text: "Search apps, windows, files, math, #colors…"; visible: field.text === ""
+                            color: Tok.ink3; font: field.font; anchors.verticalCenter: parent.verticalCenter }
+                        Keys.onEscapePressed: {
+                            if (field.text !== "") { field.text = ""; return }
+                            root.close()
+                        }
+                        Keys.onReturnPressed: (e)=> {
+                            var cur = root.results[root.sel];
+                            if ((e.modifiers & Qt.ControlModifier) && cur && cur.type === "run")
+                                { root.activate(root.sel + 1); return }
+                            if ((e.modifiers & Qt.ControlModifier) && cur && cur.type === "kill")
+                                { root.activate(root.sel, true); return }
+                            root.activate(root.sel, false)
+                        }
+                        Keys.onPressed: (e)=> {
+                            if (e.key===Qt.Key_Down || (e.key===Qt.Key_Tab && !(e.modifiers&Qt.ShiftModifier))) { root.move(1); e.accepted=true }
+                            else if (e.key===Qt.Key_Up || e.key===Qt.Key_Backtab) { root.move(-1); e.accepted=true }
+                            else if (e.key===Qt.Key_PageDown) { root.move(8); e.accepted=true }
+                            else if (e.key===Qt.Key_PageUp)   { root.move(-8); e.accepted=true }
+                            else if (e.modifiers & Qt.AltModifier && e.key>=Qt.Key_1 && e.key<=Qt.Key_9)
+                                { root.activate(e.key-Qt.Key_1); e.accepted=true }
+                        }
+                    }
+                    Rectangle {
+                        id: clearBtn
+                        visible: field.text !== ""
+                        width: 28; height: 28; radius: 14
+                        anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                        color: clrMa.containsMouse ? Tok.podFill : "transparent"
+                        Text { anchors.centerIn: parent; text: "close"; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 16; color: Tok.ink2 }
+                        MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: root.setModePrefix("") }
                     }
                 }
-                TextInput {
-                    id: field
-                    anchors { left: lensBox.right; leftMargin: 14; right: clearBtn.visible ? clearBtn.left : parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
-                    color: Tok.ink; font.pixelSize: 18; font.family: Tok.sans
-                    selectionColor: Tok.alpha(Tok.accent, 0.35); selectedTextColor: Tok.ink
-                    clip: true
-                    onTextChanged: root.query = text
-                    Text { text: "Search apps, windows, files, math, #colors…"; visible: field.text === ""
-                        color: Tok.ink3; font: field.font; anchors.verticalCenter: parent.verticalCenter }
-                    Keys.onEscapePressed: {
-                        if (field.text !== "") { field.text = ""; return }
-                        root.close()
-                    }
-                    Keys.onReturnPressed: (e)=> {
-                        var cur = root.results[root.sel];
-                        if ((e.modifiers & Qt.ControlModifier) && cur && cur.type === "run")
-                            { root.activate(root.sel + 1); return }
-                        if ((e.modifiers & Qt.ControlModifier) && cur && cur.type === "kill")
-                            { root.activate(root.sel, true); return }
-                        root.activate(root.sel, false)
-                    }
-                    Keys.onPressed: (e)=> {
-                        if (e.key===Qt.Key_Down || (e.key===Qt.Key_Tab && !(e.modifiers&Qt.ShiftModifier))) { root.move(1); e.accepted=true }
-                        else if (e.key===Qt.Key_Up || e.key===Qt.Key_Backtab) { root.move(-1); e.accepted=true }
-                        else if (e.key===Qt.Key_PageDown) { root.move(8); e.accepted=true }
-                        else if (e.key===Qt.Key_PageUp)   { root.move(-8); e.accepted=true }
-                        else if (e.modifiers & Qt.AltModifier && e.key>=Qt.Key_1 && e.key<=Qt.Key_9)
-                            { root.activate(e.key-Qt.Key_1); e.accepted=true }
-                    }
-                }
-                Rectangle {
-                    id: clearBtn
-                    visible: field.text !== ""
-                    width: 26; height: 26; radius: 13
-                    anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-                    color: clrMa.containsMouse ? Tok.raised : Tok.sunken
-                    border.width: 1; border.color: root.cardEdge
-                    Text { anchors.centerIn: parent; text: "close"; font.family: "Material Symbols Outlined"; font.pixelSize: 15; color: Tok.ink2 }
-                    MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: root.setModePrefix("") }
-                }
-                Rectangle { width: parent.width; height: 1; color: Tok.rule; anchors.bottom: parent.bottom }
             }
 
-            // ---------- quick mode pill strip (discoverable, clickable) ----------
+            // ---------- quick mode pill strip (Tok v2 stadium pills) ----------
             Item {
                 id: modeBar
                 anchors { top: head.bottom; left: parent.left; right: parent.right }
-                height: 40
+                height: 38
                 Row {
                     anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
                     spacing: 5
@@ -925,23 +1064,22 @@ Scope {
                         delegate: Rectangle {
                             required property var modelData
                             readonly property bool on: root.modeKey === modelData.p
-                            height: 26; width: mpRow.implicitWidth + 16; radius: 13
-                            color: on ? Tok.raised : (mpMa.containsMouse ? root.rowHover : "transparent")
-                            border.width: on ? 1 : 0
-                            border.color: root.cardEdge
+                            height: 28; width: mpRow.implicitWidth + 18; radius: 14
+                            color: on ? (modelData.p === ":kill " ? Tok.critWash : Tok.primaryContainer)
+                                      : (mpMa.containsMouse ? Tok.podFill : Tok.wellFill)
                             Behavior on color { ColorAnimation { duration: Tok.mFast } }
                             Row {
                                 id: mpRow; anchors.centerIn: parent; spacing: 5
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData.i; font.family: "Material Symbols Outlined"; font.pixelSize: 14
-                                    color: on ? (modelData.p === ":kill " ? Tok.crit : Tok.accent) : Tok.ink3
+                                    text: modelData.i; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 14
+                                    color: on ? (modelData.p === ":kill " ? Tok.crit : Tok.containerInk) : Tok.ink3
                                 }
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.l; font.family: Tok.sans; font.pixelSize: 11
                                     font.weight: on ? Font.DemiBold : Font.Medium
-                                    color: on ? Tok.ink : Tok.ink2
+                                    color: on ? (modelData.p === ":kill " ? Tok.crit : Tok.containerInk) : Tok.ink2
                                 }
                             }
                             MouseArea { id: mpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -949,97 +1087,92 @@ Scope {
                         }
                     }
                 }
-                Rectangle { width: parent.width; height: 1; color: Tok.rule; anchors.bottom: parent.bottom }
+                Rectangle { width: parent.width - 28; x: 14; height: 1; color: Tok.hairline; anchors.bottom: parent.bottom }
             }
 
             // ---------- results (left) ----------
             ListView {
                 id: list
                 anchors { top: modeBar.bottom; topMargin: 8; bottom: hints.top; bottomMargin: 8
-                          left: parent.left; leftMargin: 10 }
+                          left: parent.left; leftMargin: 12 }
                 width: 396
                 clip: true
                 model: root.results
                 boundsBehavior: Flickable.StopAtBounds
                 currentIndex: root.sel
-                highlight: Item {
-                    Rectangle {
-                        width: parent.width; height: 42; radius: Tok.r
-                        y: list.currentItem ? list.currentItem.headH : 0
-                        Behavior on y { NumberAnimation { duration: Tok.mMicro } }
-                        color: root.curType === "kill" ? Tok.critWash : Tok.accentWash
-                        border.width: 1
-                        border.color: root.curType === "kill" ? Tok.alpha(Tok.crit, 0.30) : Tok.alpha(Tok.accent, 0.25)
-                        Rectangle { width: 3; height: 18; radius: 1.5
-                            color: root.curType === "kill" ? Tok.crit : Tok.accent
-                            anchors { left: parent.left; leftMargin: 4; verticalCenter: parent.verticalCenter } }
-                    }
-                }
-                highlightMoveDuration: Tok.mMicro
-                highlightResizeDuration: 0
-                highlightMoveVelocity: -1
+                highlightFollowsCurrentItem: false
                 delegate: Item {
                     id: row
                     required property var modelData
                     required property int index
+                    readonly property bool isSel: index === root.sel
                     readonly property string group: root.groupOf(modelData.type)
                     readonly property bool opens: group !== "" && (index === 0
                         || root.groupOf((root.results[index - 1] || {}).type) !== group)
-                    readonly property real headH: opens ? (index === 0 ? 24 : 32) : 0
+                    // File mode: no group headers — they reflow row heights as hits arrive.
+                    readonly property real headH: (modelData.type === "file" || modelData.type === "hint")
+                        ? 0
+                        : (opens ? (index === 0 ? 24 : 32) : 0)
                     width: list.width; height: headH + 42
                     Text {
-                        visible: row.opens
+                        visible: row.opens && row.headH > 0
                         anchors { left: parent.left; leftMargin: 12; bottom: rowBox.top; bottomMargin: 5 }
                         text: row.group
                         color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; font.weight: Font.DemiBold
                     }
                     Rectangle {
                         id: rowBox
-                        y: row.headH; width: parent.width; height: 42; radius: Tok.r
-                        color: rowMa.containsMouse && index !== root.sel ? root.rowHover : "transparent"
+                        y: row.headH; width: parent.width; height: 42; radius: Tok.rRow
+                        color: row.isSel
+                            ? (modelData.type === "kill" ? Tok.critWash : Tok.primaryContainer)
+                            : (rowMa.containsMouse ? Tok.wellFill : "transparent")
+                        Rectangle {
+                            visible: row.isSel
+                            width: 3.5; height: 20; radius: 2
+                            color: modelData.type === "kill" ? Tok.crit : Tok.accent
+                            anchors { left: parent.left; leftMargin: 4; verticalCenter: parent.verticalCenter }
+                        }
 
                         Item {
                             id: ic; width: 26; height: 26
                             anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
                             property string ip: modelData.entry ? Quickshell.iconPath(modelData.entry.icon, true)
                                 : (modelData.type === "window" ? Quickshell.iconPath(modelData.wicon || (modelData.cls || "").toLowerCase(), true) : "")
-                            // Color swatch chip
                             Rectangle {
                                 visible: modelData.type === "color"
                                 anchors.fill: parent; radius: 7
                                 color: modelData.hex || "transparent"
-                                border.width: 1; border.color: root.cardEdge
                             }
                             IconImage { anchors.fill: parent; visible: ic.ip !== "" && !modelData.emoji && modelData.type !== "color"; source: ic.ip }
-                            Rectangle { visible: !!modelData.clipImg; anchors.fill: parent; radius: Tok.rSmall; clip: true
-                                color: Tok.accentWash; border.width: 1; border.color: Tok.alpha(Tok.accent, 0.35)
+                            ClippingRectangle { visible: !!modelData.clipImg; anchors.fill: parent; radius: 7; contentUnderBorder: true
+                                color: Tok.primaryContainer
                                 Image { id: thumbImg; anchors.fill: parent; anchors.margins: 1; asynchronous: true; cache: false
                                     fillMode: Image.PreserveAspectCrop; sourceSize.width: 52; sourceSize.height: 52
                                     source: modelData.clipImg ? (Tok.fileUrl(root.clipThumbDir + "/" + modelData.exec + ".png") + "?t=" + root.clipThumbTick) : "" }
                                 Text { anchors.centerIn: parent; visible: thumbImg.status !== Image.Ready
-                                    text: "image"; font.family: "Material Symbols Outlined"; font.pixelSize: 16; color: Tok.accent } }
+                                    text: "image"; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 16; color: Tok.containerInk } }
                             Text { anchors.centerIn: parent; visible: !!modelData.emoji; text: modelData.emoji || ""; font.pixelSize: 21 }
                             Text { anchors.centerIn: parent; visible: ic.ip === "" && !!modelData.mi && !modelData.emoji && !modelData.clipImg && modelData.type !== "color"; text: modelData.mi || ""
-                                font.family: "Material Symbols Outlined"; font.pixelSize: 20
-                                color: modelData.warn ? Tok.crit : Tok.accent }
-                            Rectangle { anchors.fill: parent; radius: Tok.rSmall; visible: ic.ip === "" && !modelData.mi && !modelData.emoji && modelData.type !== "color"
-                                color: Tok.accentWash; border.width: 1; border.color: Tok.alpha(Tok.accent, 0.3)
+                                font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 20
+                                color: modelData.warn ? Tok.crit : (index === root.sel ? Tok.containerInk : Tok.accent) }
+                            Rectangle { anchors.fill: parent; radius: 7; visible: ic.ip === "" && !modelData.mi && !modelData.emoji && modelData.type !== "color"
+                                color: Tok.primaryContainer
                                 Text { anchors.centerIn: parent; text: (modelData.entry ? modelData.entry.name : "?").charAt(0).toUpperCase()
-                                    color: Tok.accent; font.pixelSize: 13; font.bold: true; font.family: Tok.sans } }
+                                    color: Tok.containerInk; font.pixelSize: 13; font.bold: true; font.family: Tok.sans } }
                         }
                         Text {
                             id: rowTitle
                             anchors { left: ic.right; leftMargin: 12; verticalCenter: parent.verticalCenter }
                             width: Math.min(implicitWidth, parent.width - 74 - (rowKey.visible ? rowKey.width + 8 : 0))
                             elide: Text.ElideRight; textFormat: Text.StyledText
-                            text: modelData.title; color: Tok.ink; font.pixelSize: 14; font.family: Tok.sans
+                            text: modelData.title; color: index === root.sel ? Tok.containerInk : Tok.ink; font.pixelSize: 14; font.family: Tok.sans
                             font.weight: index === root.sel ? Font.DemiBold : Font.Normal
                         }
                         Text {
                             anchors { left: rowTitle.right; leftMargin: 8; right: rowKey.visible ? rowKey.left : parent.right
                                       rightMargin: 10; verticalCenter: parent.verticalCenter }
                             elide: Text.ElideRight; visible: modelData.type !== "app" || index !== root.sel
-                            text: root.subOf(modelData); color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans
+                            text: root.subOf(modelData); color: index === root.sel ? Tok.alpha(Tok.containerInk, 0.72) : Tok.ink3; font.pixelSize: 12; font.family: Tok.sans
                         }
                         KeyCap {
                             id: rowKey
@@ -1048,7 +1181,10 @@ Scope {
                             text: index === root.sel ? "⏎" : "Alt " + (index + 1)
                         }
                         MouseArea { id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: { if (root.sel === index) root.activate(index); else root.sel = index }
+                            onClicked: {
+                                if (root.sel === index) root.activate(index);
+                                else { root.sel = index; field.forceActiveFocus(); }
+                            }
                             onDoubleClicked: root.activate(index) }
                     }
                 }
@@ -1058,21 +1194,14 @@ Scope {
                 }
             }
 
-            // ---------- elevated detail card (right) ----------
+            // ---------- tonal detail pod (right) ----------
             Rectangle {
                 id: detailCard
                 anchors { top: modeBar.bottom; bottom: hints.top; left: list.right; right: parent.right
-                          topMargin: 10; bottomMargin: 10; leftMargin: 10; rightMargin: 12 }
-                radius: root.paneRad
-                color: Tok.surface
-                border.width: 1
-                border.color: root.cardEdge
+                          topMargin: 10; bottomMargin: 10; leftMargin: 10; rightMargin: 14 }
+                radius: Tok.rPod
+                color: Tok.wellFill
                 clip: true
-
-                Rectangle {
-                    anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 1; leftMargin: 12; rightMargin: 12 }
-                    height: 1; color: root.cardSheen
-                }
 
                 Item {
                     id: detail
@@ -1080,265 +1209,314 @@ Scope {
                     readonly property var c: root.cur
                     readonly property string t: root.curType
 
-                    // Live color swatch preview
-                    Rectangle {
-                        id: colorHero
-                        visible: detail.t === "color"
-                        width: parent.width; height: 140
-                        radius: Tok.r + 2
-                        color: detail.c && detail.c.hex ? detail.c.hex : "transparent"
-                        border.width: 1; border.color: root.cardEdge
-                        Column {
-                            anchors.centerIn: parent; spacing: 4
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: detail.c && detail.c.hex ? detail.c.hex.toUpperCase() : ""
-                                color: detail.c && detail.c.ink ? detail.c.ink : "white"
-                                font.family: Tok.mono; font.pixelSize: 28; font.weight: Font.DemiBold
-                            }
-                            Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                text: detail.c ? (detail.c.rgb || "") : ""
-                                color: detail.c && detail.c.ink ? detail.c.ink : "white"
-                                opacity: 0.85
-                                font.family: Tok.mono; font.pixelSize: 12
-                            }
-                        }
-                    }
-
-                    // Window live preview — cap height so 2-line titles + action buttons never clip at the bottom
-                    Rectangle {
-                        id: shot
-                        visible: detail.t === "window"
-                        width: parent.width
-                        height: Math.min(Math.round(width * 9 / 16), Math.max(130, detail.height - 168))
-                        radius: Tok.r; color: Tok.sunken
-                        border.width: 1; border.color: root.cardEdge
-                        layer.enabled: visible
-                        ScreencopyView {
-                            id: scv
-                            readonly property real ar: (scv.sourceSize && scv.sourceSize.height > 0)
-                                ? scv.sourceSize.width / scv.sourceSize.height : 16 / 9
-                            anchors.centerIn: parent
-                            width: Math.min(parent.width - 12, (parent.height - 12) * ar); height: width / ar
-                            captureSource: (root.shown && detail.t === "window" && detail.c && detail.c.top && detail.c.top.wayland)
-                                ? detail.c.top.wayland : null
-                            live: false
-                        }
-                        Text { anchors.centerIn: parent; visible: !scv.hasContent; text: "window"
-                            font.family: "Material Symbols Outlined"; font.pixelSize: 40; color: Tok.ink3 }
-                    }
-
-                    // Hero icon / emoji / image preview
-                    Item {
-                        id: hero
-                        visible: detail.t !== "window" && detail.t !== "calc" && detail.t !== "color" && detail.t !== ""
-                        width: parent.width
-                        height: (detail.t === "clip" && detail.c.clipImg) || (detail.t === "file" && root.isImage(detail.c.exec)) ? 190 : 68
-                        readonly property string ip: (detail.c && detail.c.entry) ? Quickshell.iconPath(detail.c.entry.icon, true) : ""
-                        IconImage { width: 60; height: 60; visible: hero.ip !== ""; source: hero.ip }
-                        Text { visible: detail.t === "emoji"; text: detail.c ? (detail.c.emoji || "") : ""; font.pixelSize: 56 }
-                        Rectangle {
-                            visible: hero.ip === "" && detail.t !== "emoji" && hero.height < 100
-                            width: 60; height: 60; radius: Tok.r + 4
-                            color: detail.c && detail.c.warn ? Tok.critWash : Tok.accentWash
-                            Text { anchors.centerIn: parent; text: detail.c ? (detail.c.mi || "apps") : ""
-                                font.family: "Material Symbols Outlined"; font.pixelSize: 30
-                                color: detail.c && detail.c.warn ? Tok.crit : Tok.accent }
-                        }
-                        Rectangle {
-                            visible: hero.height >= 100
-                            anchors.fill: parent; radius: Tok.r; color: Tok.sunken; clip: true
-                            border.width: 1; border.color: root.cardEdge
-                            Image {
-                                anchors.fill: parent; anchors.margins: 8
-                                fillMode: Image.PreserveAspectFit; asynchronous: true; cache: false
-                                sourceSize.width: 640
-                                source: !hero.visible || hero.height < 100 ? ""
-                                    : detail.t === "clip" ? (root.peekImage || Tok.fileUrl(root.clipThumbDir + "/" + detail.c.exec + ".png") + "?t=" + root.clipThumbTick)
-                                    : Tok.fileUrl(Quickshell.env("HOME") + "/" + detail.c.exec)
-                            }
-                        }
-                    }
-
-                    Column {
-                        id: words
+                    // Scrollable detail body — prevents long app action lists (e.g. Steam's 9 actions)
+                    // from overflowing upward over the hero icon or clipping the primary Open button.
+                    Flickable {
+                        id: detailFlick
                         anchors {
-                            top: colorHero.visible ? colorHero.bottom : (shot.visible ? shot.bottom : (hero.visible ? hero.bottom : parent.top))
-                            topMargin: (colorHero.visible || shot.visible || hero.visible) ? 16 : 0
-                            left: parent.left; right: parent.right
+                            top: parent.top; left: parent.left; right: parent.right
+                            bottom: actionBar.visible ? actionBar.top : parent.bottom
+                            bottomMargin: actionBar.visible ? 12 : 0
                         }
-                        spacing: 6
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        contentWidth: width
+                        contentHeight: detailBody.implicitHeight
+                        interactive: contentHeight > height + 1
 
-                        // Calculator / conversion big readout
-                        Text {
-                            visible: detail.t === "calc"
-                            width: parent.width; wrapMode: Text.WrapAnywhere; maximumLineCount: 3
-                            text: detail.c ? root.plain(detail.c.title).replace(/^=\s*/, "") : ""
-                            color: Tok.ink; font.pixelSize: Tok.tHero; font.family: Tok.sans; font.weight: Font.DemiBold
-                            font.features: ({ "tnum": 1 })
-                        }
-                        Text {
-                            visible: detail.t === "calc"
-                            width: parent.width; elide: Text.ElideRight
-                            text: root.query.replace(/^=/, "") + " ="
-                            color: Tok.ink3; font.pixelSize: 13; font.family: Tok.mono
-                        }
-
-                        // Color copy rows
                         Column {
-                            visible: detail.t === "color"
-                            width: parent.width; spacing: 6
-                            Repeater {
-                                model: detail.t === "color" && detail.c ? [
-                                    { l: "HEX", v: detail.c.hex.toUpperCase() },
-                                    { l: "RGB", v: detail.c.rgb },
-                                    { l: "HSL", v: detail.c.hsl }
-                                ] : []
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    width: words.width; height: 34; radius: Tok.r
-                                    color: ccMa.containsMouse ? Tok.accentWash : Tok.sunken
-                                    border.width: 1; border.color: ccMa.containsMouse ? Tok.alpha(Tok.accent, 0.35) : root.cardEdge
-                                    Text { anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
-                                        text: modelData.l; font.family: Tok.sans; font.pixelSize: 11; font.weight: Font.DemiBold; color: Tok.ink3 }
-                                    Text { anchors { left: parent.left; leftMargin: 52; right: parent.right; rightMargin: 32; verticalCenter: parent.verticalCenter }
-                                        text: modelData.v; font.family: Tok.mono; font.pixelSize: 12; color: Tok.ink; elide: Text.ElideRight }
-                                    Text { anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
-                                        text: "content_copy"; font.family: "Material Symbols Outlined"; font.pixelSize: 15
-                                        color: ccMa.containsMouse ? Tok.accent : Tok.ink3 }
-                                    MouseArea { id: ccMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { root.copyText(modelData.v); root.close() } }
+                            id: detailBody
+                            width: detailFlick.width
+                            spacing: 12
+
+                            // Live color swatch preview
+                            Rectangle {
+                                id: colorHero
+                                visible: detail.t === "color"
+                                width: parent.width; height: 140
+                                radius: Tok.rPod
+                                color: detail.c && detail.c.hex ? detail.c.hex : "transparent"
+                                Column {
+                                    anchors.centerIn: parent; spacing: 4
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: detail.c && detail.c.hex ? detail.c.hex.toUpperCase() : ""
+                                        color: detail.c && detail.c.ink ? detail.c.ink : "white"
+                                        font.family: Tok.mono; font.pixelSize: 28; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: detail.c ? (detail.c.rgb || "") : ""
+                                        color: detail.c && detail.c.ink ? detail.c.ink : "white"
+                                        opacity: 0.85
+                                        font.family: Tok.mono; font.pixelSize: 12
+                                    }
                                 }
                             }
-                        }
 
-                        Text {
-                            visible: detail.t !== "calc" && detail.t !== "color" && detail.t !== ""
-                            width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
-                            text: !detail.c ? ""
-                                : detail.t === "app" && detail.c.entry ? detail.c.entry.name
-                                : detail.t === "window" ? (detail.c.wtitle || root.plain(detail.c.title))
-                                : root.plain(detail.c.title)
-                            color: Tok.ink; font.pixelSize: Tok.tTitle; font.family: Tok.sans; font.weight: Font.DemiBold
-                        }
-                        Text {
-                            width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
-                            visible: text !== "" && detail.t !== "color"
-                            text: !detail.c ? ""
-                                : detail.t === "app" && detail.c.entry ? (detail.c.entry.comment || detail.c.entry.genericName || "")
-                                : detail.t === "window" ? root.plain(detail.c.title) + "  ·  workspace " + detail.c.ws
-                                : detail.t === "file" ? "~/" + detail.c.exec
-                                : detail.t === "web" ? detail.c.exec
-                                : detail.t === "run" || detail.t === "term" || detail.t === "calc" ? ""
-                                : root.subOf(detail.c)
-                            color: Tok.ink2; font.pixelSize: 13; font.family: Tok.sans
-                        }
-
-                        // Metadata facts
-                        Item { width: 1; height: 4; visible: metaRep.count > 0 }
-                        Repeater {
-                            id: metaRep
-                            model: {
-                                var c = detail.c, out = [];
-                                if (!c) return out;
-                                if (c.type === "app" && c.entry) {
-                                    var h = root.hist[c.entry.id];
-                                    if (h) out.push({ k: "Opened", v: h.n + (h.n === 1 ? " time" : " times") + ", last " + root.ago(h.t) });
-                                    if (c.entry.genericName && c.entry.comment) out.push({ k: "Kind", v: c.entry.genericName });
-                                    var bin = (c.entry.execString || "").split(" ")[0].split("/").pop();
-                                    if (bin) out.push({ k: "Runs", v: bin });
-                                } else if (c.type === "kill") {
-                                    out.push({ k: "PID", v: String(c.pid) });
-                                    out.push({ k: "CPU", v: c.cpu + "%" });
-                                    out.push({ k: "Memory", v: c.rss + " MB" });
-                                } else if (c.type === "run" || c.type === "term") {
-                                    out.push({ k: "Command", v: c.exec });
-                                    out.push({ k: "Where", v: c.type === "term" ? "a kitty window that stays open" : "in the background" });
-                                }
-                                return out;
-                            }
-                            delegate: Row {
-                                required property var modelData
-                                spacing: 10; width: words.width
-                                Text { width: 68; text: modelData.k; color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans }
-                                Text { width: parent.width - 78; text: modelData.v; color: Tok.ink2; font.pixelSize: 12
-                                    font.family: (modelData.k === "Command" || modelData.k === "Runs" || modelData.k === "PID" || modelData.k === "CPU" || modelData.k === "Memory") ? Tok.mono : Tok.sans
-                                    wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
-                            }
-                        }
-
-                        // Peek preview (clipboard text / text files / directory entries)
-                        Rectangle {
-                            visible: root.peekText !== "" && (detail.t === "clip" || detail.t === "file")
-                            width: parent.width; height: Math.min(peekT.implicitHeight + 20, 175)
-                            radius: Tok.r; color: Tok.sunken; clip: true
-                            border.width: 1; border.color: root.cardEdge
-                            Text { id: peekT; x: 10; y: 10; width: parent.width - 20
-                                text: root.peekText; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
-                                color: Tok.ink2; font.pixelSize: 11; font.family: Tok.mono; lineHeight: 1.15 }
-                        }
-
-                        // Action buttons for the selected item
-                        Item { width: 1; height: 4 }
-                        Flow {
-                            width: parent.width; spacing: 8
-                            visible: detail.c !== null && detail.t !== "hint" && detail.t !== "color" && detail.t !== ""
-                            DetailBtn {
-                                primary: detail.t !== "kill"
-                                danger: detail.t === "kill"
-                                icon: detail.t === "kill" ? "stop_circle" : (detail.t === "calc" || detail.t === "clip" || detail.t === "emoji" ? "content_copy" : "arrow_forward")
-                                label: root.enterVerb
-                                onTapped: root.activate(root.sel, false)
-                            }
-                            DetailBtn {
-                                visible: detail.t === "kill"
-                                danger: true; icon: "dangerous"; label: "Force kill"
-                                onTapped: root.activate(root.sel, true)
-                            }
-                            DetailBtn {
+                            // Window live preview
+                            Rectangle {
+                                id: shot
                                 visible: detail.t === "window"
-                                danger: true; icon: "close"; label: "Close window"
-                                onTapped: {
-                                    if (detail.c && detail.c.address)
-                                        Hyprland.dispatch("hl.dsp.window.close({ window = 'address:" + detail.c.address + "' })");
-                                    root.close();
+                                width: parent.width
+                                height: Math.min(Math.round(width * 9 / 16), Math.max(130, detail.height - 168))
+                                radius: Tok.rRow; color: Tok.podFill
+                                layer.enabled: visible
+                                ScreencopyView {
+                                    id: scv
+                                    readonly property real ar: (scv.sourceSize && scv.sourceSize.height > 0)
+                                        ? scv.sourceSize.width / scv.sourceSize.height : 16 / 9
+                                    anchors.centerIn: parent
+                                    width: Math.min(parent.width - 12, (parent.height - 12) * ar); height: width / ar
+                                    captureSource: (root.shown && detail.t === "window" && detail.c && detail.c.top && detail.c.top.wayland)
+                                        ? detail.c.top.wayland : null
+                                    live: false
+                                }
+                                Text { anchors.centerIn: parent; visible: !scv.hasContent; text: "window"
+                                    font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 40; color: Tok.ink3 }
+                            }
+
+                            // Hero icon / emoji / image preview — fixed height slots so file search
+                            // doesn't reflow the detail pane when selection or peek content changes.
+                            Item {
+                                id: hero
+                                visible: detail.t !== "window" && detail.t !== "calc" && detail.t !== "color" && detail.t !== ""
+                                width: parent.width
+                                readonly property bool bigPreview: (detail.t === "clip" && detail.c && detail.c.clipImg)
+                                    || (detail.t === "file" && detail.c && root.isImage(detail.c.exec))
+                                height: detail.t === "file" ? 156 : (bigPreview ? 190 : 62)
+                                readonly property string ip: (detail.c && detail.c.entry) ? Quickshell.iconPath(detail.c.entry.icon, true) : ""
+                                IconImage { width: 60; height: 60; visible: hero.ip !== "" && !hero.bigPreview; source: hero.ip }
+                                Text { visible: detail.t === "emoji"; text: detail.c ? (detail.c.emoji || "") : ""; font.pixelSize: 56 }
+                                Rectangle {
+                                    visible: hero.ip === "" && detail.t !== "emoji" && !hero.bigPreview
+                                    width: 60; height: 60; radius: 18
+                                    color: detail.c && detail.c.warn ? Tok.critWash : Tok.primaryContainer
+                                    Text { anchors.centerIn: parent; text: detail.c ? (detail.c.mi || "apps") : ""
+                                        font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 30
+                                        color: detail.c && detail.c.warn ? Tok.crit : Tok.containerInk }
+                                }
+                                // Non-image files: keep the reserved slot calm with a centered glyph.
+                                Rectangle {
+                                    visible: detail.t === "file" && !hero.bigPreview
+                                    anchors.fill: parent; radius: Tok.rRow; color: Tok.podFill
+                                    Column {
+                                        anchors.centerIn: parent; spacing: 8
+                                        Rectangle {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: 56; height: 56; radius: 16; color: Tok.primaryContainer
+                                            Text { anchors.centerIn: parent; text: detail.c ? (detail.c.mi || "description") : "description"
+                                                font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 28; color: Tok.containerInk }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    visible: hero.bigPreview
+                                    anchors.fill: parent; radius: Tok.rRow; color: Tok.podFill; clip: true
+                                    Image {
+                                        anchors.fill: parent; anchors.margins: 8
+                                        fillMode: Image.PreserveAspectFit; asynchronous: true; cache: false
+                                        sourceSize.width: 640
+                                        source: !hero.visible || !hero.bigPreview ? ""
+                                            : detail.t === "clip" ? (root.peekImage || Tok.fileUrl(root.clipThumbDir + "/" + detail.c.exec + ".png") + "?t=" + root.clipThumbTick)
+                                            : Tok.fileUrl(Quickshell.env("HOME") + "/" + detail.c.exec)
+                                    }
                                 }
                             }
-                            DetailBtn {
-                                visible: detail.t === "file"
-                                icon: "folder_open"; label: "Reveal folder"
-                                onTapped: {
-                                    var p = detail.c.exec || "";
-                                    var dir = p.indexOf("/") >= 0 ? p.slice(0, p.lastIndexOf("/")) : "";
-                                    Quickshell.execDetached(["sh", "-c", "xdg-open \"$HOME/$1\"", "sh", dir]);
-                                    root.close();
+
+                            Column {
+                                id: words
+                                width: parent.width
+                                spacing: 6
+
+                                Text {
+                                    visible: detail.t === "calc"
+                                    width: parent.width; wrapMode: Text.WrapAnywhere; maximumLineCount: 3
+                                    text: detail.c ? root.plain(detail.c.title).replace(/^=\s*/, "") : ""
+                                    color: Tok.ink; font.pixelSize: Tok.tHero; font.family: Tok.sans; font.weight: Font.DemiBold
+                                    font.features: ({ "tnum": 1 })
+                                }
+                                Text {
+                                    visible: detail.t === "calc"
+                                    width: parent.width; elide: Text.ElideRight
+                                    text: root.query.replace(/^=/, "") + " ="
+                                    color: Tok.ink3; font.pixelSize: 13; font.family: Tok.mono
+                                }
+
+                                // Color copy rows
+                                Column {
+                                    visible: detail.t === "color"
+                                    width: parent.width; spacing: 6
+                                    Repeater {
+                                        model: detail.t === "color" && detail.c ? [
+                                            { l: "HEX", v: detail.c.hex.toUpperCase() },
+                                            { l: "RGB", v: detail.c.rgb },
+                                            { l: "HSL", v: detail.c.hsl }
+                                        ] : []
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            width: words.width; height: 34; radius: Tok.rRow
+                                            color: ccMa.containsMouse ? Tok.primaryContainer : Tok.podFill
+                                            Text { anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                                                text: modelData.l; font.family: Tok.sans; font.pixelSize: 11; font.weight: Font.DemiBold; color: ccMa.containsMouse ? Tok.containerInk : Tok.ink3 }
+                                            Text { anchors { left: parent.left; leftMargin: 52; right: parent.right; rightMargin: 32; verticalCenter: parent.verticalCenter }
+                                                text: modelData.v; font.family: Tok.mono; font.pixelSize: 12; color: ccMa.containsMouse ? Tok.containerInk : Tok.ink; elide: Text.ElideRight }
+                                            Text { anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                                                text: "content_copy"; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 15
+                                                color: ccMa.containsMouse ? Tok.containerInk : Tok.ink3 }
+                                            MouseArea { id: ccMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: { root.copyText(modelData.v); root.close() } }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: detail.t !== "calc" && detail.t !== "color" && detail.t !== ""
+                                    width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+                                    text: !detail.c ? ""
+                                        : detail.t === "app" && detail.c.entry ? detail.c.entry.name
+                                        : detail.t === "window" ? (detail.c.wtitle || root.plain(detail.c.title))
+                                        : root.plain(detail.c.title)
+                                    color: Tok.ink; font.pixelSize: Tok.tTitle; font.family: Tok.sans; font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                                    visible: text !== "" && detail.t !== "color"
+                                    text: !detail.c ? ""
+                                        : detail.t === "app" && detail.c.entry ? (detail.c.entry.comment || detail.c.entry.genericName || "")
+                                        : detail.t === "window" ? root.plain(detail.c.title) + "  ·  workspace " + detail.c.ws
+                                        : detail.t === "file" ? "~/" + detail.c.exec
+                                        : detail.t === "web" ? detail.c.exec
+                                        : detail.t === "run" || detail.t === "term" || detail.t === "calc" ? ""
+                                        : root.subOf(detail.c)
+                                    color: Tok.ink2; font.pixelSize: 13; font.family: Tok.sans
+                                }
+
+                                // Metadata facts
+                                Item { width: 1; height: 4; visible: metaRep.count > 0 }
+                                Repeater {
+                                    id: metaRep
+                                    model: {
+                                        var c = detail.c, out = [];
+                                        if (!c) return out;
+                                        if (c.type === "app" && c.entry) {
+                                            var h = root.hist[c.entry.id];
+                                            if (h) out.push({ k: "Opened", v: h.n + (h.n === 1 ? " time" : " times") + ", last " + root.ago(h.t) });
+                                            if (c.entry.genericName && c.entry.comment) out.push({ k: "Kind", v: c.entry.genericName });
+                                            var bin = (c.entry.execString || "").split(" ")[0].split("/").pop();
+                                            if (bin) out.push({ k: "Runs", v: bin });
+                                        } else if (c.type === "kill") {
+                                            out.push({ k: "PID", v: String(c.pid) });
+                                            out.push({ k: "CPU", v: c.cpu + "%" });
+                                            out.push({ k: "Memory", v: c.rss + " MB" });
+                                        } else if (c.type === "run" || c.type === "term") {
+                                            out.push({ k: "Command", v: c.exec });
+                                            out.push({ k: "Where", v: c.type === "term" ? "a kitty window that stays open" : "in the background" });
+                                        }
+                                        return out;
+                                    }
+                                    delegate: Row {
+                                        required property var modelData
+                                        spacing: 10; width: words.width
+                                        Text { width: 68; text: modelData.k; color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans }
+                                        Text { width: parent.width - 78; text: modelData.v; color: Tok.ink2; font.pixelSize: 12
+                                            font.family: (modelData.k === "Command" || modelData.k === "Runs" || modelData.k === "PID" || modelData.k === "CPU" || modelData.k === "Memory") ? Tok.mono : Tok.sans
+                                            wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight }
+                                    }
+                                }
+
+                                // Peek preview — fixed height so XML vs short text doesn't shove the action row.
+                                Rectangle {
+                                    visible: detail.t === "clip" || (detail.t === "file" && !(detail.c && root.isImage(detail.c.exec)))
+                                    width: parent.width; height: 112
+                                    radius: Tok.rRow; color: Tok.podFill; clip: true
+                                    Text {
+                                        anchors { fill: parent; margins: 10 }
+                                        visible: root.peekText === ""
+                                        text: detail.t === "file" ? "Preview loads when a text file is selected" : "No text preview"
+                                        color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans
+                                    }
+                                    Text { id: peekT; x: 10; y: 10; width: parent.width - 20; height: parent.height - 20
+                                        visible: root.peekText !== ""
+                                        text: root.peekText; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                                        elide: Text.ElideRight; maximumLineCount: 7
+                                        color: Tok.ink2; font.pixelSize: 11; font.family: Tok.mono; lineHeight: 1.15 }
                                 }
                             }
-                            DetailBtn {
-                                visible: detail.t === "file"
-                                icon: "content_copy"; label: "Copy path"
-                                onTapped: { root.copyText(Quickshell.env("HOME") + "/" + (detail.c.exec || "")); root.close() }
+
+                            // App desktop actions live inside the scrollable body so long lists
+                            // (e.g. Steam's Store/Library/Friends) scroll cleanly without overlap.
+                            Column {
+                                id: appActionsCol
+                                width: parent.width
+                                spacing: 6
+                                visible: appActRep.count > 0
+                                Text {
+                                    text: "Actions"
+                                    color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    id: appActRep
+                                    model: (detail.t === "app" && detail.c && detail.c.entry && detail.c.entry.actions) ? detail.c.entry.actions : []
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        required property int index
+                                        width: appActionsCol.width; height: 34; radius: Tok.rRow
+                                        color: actMa.containsMouse ? Tok.primaryContainer : Tok.podFill
+                                        Text { anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                                            text: "subdirectory_arrow_right"; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 16; color: actMa.containsMouse ? Tok.containerInk : Tok.ink3 }
+                                        Text { anchors { left: parent.left; leftMargin: 36; right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                                            text: modelData.name; elide: Text.ElideRight
+                                            color: actMa.containsMouse ? Tok.containerInk : Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
+                                        MouseArea { id: actMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { root.bump(detail.c.entry.id); modelData.execute(); root.close() } }
+                                    }
+                                }
                             }
                         }
+                    }
 
-                        // Desktop entry extra actions (New Private Window, etc.)
-                        Repeater {
-                            model: (detail.t === "app" && detail.c && detail.c.entry && detail.c.entry.actions) ? detail.c.entry.actions : []
-                            delegate: Rectangle {
-                                required property var modelData
-                                required property int index
-                                width: words.width; height: 34; radius: Tok.r
-                                color: actMa.containsMouse ? Tok.accentWash : Tok.sunken
-                                border.width: 1; border.color: actMa.containsMouse ? Tok.alpha(Tok.accent, 0.3) : root.cardEdge
-                                Text { anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
-                                    text: "subdirectory_arrow_right"; font.family: "Material Symbols Outlined"; font.pixelSize: 16; color: Tok.ink3 }
-                                Text { anchors { left: parent.left; leftMargin: 36; right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-                                    text: modelData.name; elide: Text.ElideRight
-                                    color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
-                                MouseArea { id: actMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: { root.bump(detail.c.entry.id); modelData.execute(); root.close() } }
+                    // Primary action bar stays cleanly pinned at the bottom and never overflows.
+                    Flow {
+                        id: actionBar
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                        spacing: 8
+                        visible: detail.c !== null && detail.t !== "hint" && detail.t !== "color" && detail.t !== ""
+                        DetailBtn {
+                            primary: detail.t !== "kill"
+                            danger: detail.t === "kill"
+                            icon: detail.t === "kill" ? "stop_circle" : (detail.t === "calc" || detail.t === "clip" || detail.t === "emoji" ? "content_copy" : "arrow_forward")
+                            label: root.enterVerb
+                            onTapped: root.activate(root.sel, false)
+                        }
+                        DetailBtn {
+                            visible: detail.t === "kill"
+                            danger: true; icon: "dangerous"; label: "Force kill"
+                            onTapped: root.activate(root.sel, true)
+                        }
+                        DetailBtn {
+                            visible: detail.t === "window"
+                            danger: true; icon: "close"; label: "Close window"
+                            onTapped: {
+                                if (detail.c && detail.c.address)
+                                    Hyprland.dispatch("hl.dsp.window.close({ window = 'address:" + detail.c.address + "' })");
+                                root.close();
                             }
+                        }
+                        DetailBtn {
+                            visible: detail.t === "file"
+                            icon: "folder_open"; label: "Reveal folder"
+                            onTapped: {
+                                var p = detail.c.exec || "";
+                                var dir = p.indexOf("/") >= 0 ? p.slice(0, p.lastIndexOf("/")) : "";
+                                Quickshell.execDetached(["sh", "-c", "xdg-open \"$HOME/$1\"", "sh", dir]);
+                                root.close();
+                            }
+                        }
+                        DetailBtn {
+                            visible: detail.t === "file"
+                            icon: "content_copy"; label: "Copy path"
+                            onTapped: { root.copyText(Quickshell.env("HOME") + "/" + (detail.c.exec || "")); root.close() }
                         }
                     }
                 }
@@ -1349,7 +1527,7 @@ Scope {
                 id: hints
                 width: parent.width; height: 40
                 anchors.bottom: parent.bottom
-                Rectangle { width: parent.width; height: 1; color: Tok.rule }
+                Rectangle { width: parent.width - 28; x: 14; height: 1; color: Tok.hairline }
                 Text {
                     anchors { left: parent.left; leftMargin: 18; verticalCenter: parent.verticalCenter }
                     text: root.results.length + (root.results.length === 1 ? " result" : " results")
