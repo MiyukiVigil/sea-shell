@@ -46,7 +46,7 @@ ShellRoot {
 
     component Sym: Text {
         property int sz: 16
-        font.family: "Material Symbols Outlined"
+        font.family: "Material Symbols Rounded"
         font.pixelSize: sz
         color: Tok.ink2
         horizontalAlignment: Text.AlignHCenter
@@ -272,12 +272,10 @@ ShellRoot {
         implicitWidth: mcT.implicitWidth + 20
         implicitHeight: 28
         radius: 14
-        color: mch.on ? Tok.accent : (mchMa.containsMouse ? root.rowHover : root.groupFill)
-        border.width: 1
-        border.color: mch.on ? Tok.accent : root.groupRule
+        color: mch.on ? Tok.primaryContainer : (mchMa.containsMouse ? Tok.podFill : Tok.wellFill)
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
         IndText { id: mcT; anchors.centerIn: parent; text: root.prettyMod(mch.mod); sz: Tok.tData
-            font.weight: Font.Medium; color: mch.on ? Tok.accentInk : Tok.ink2 }
+            font.weight: mch.on ? Font.DemiBold : Font.Medium; color: mch.on ? Tok.containerInk : Tok.ink2 }
         MouseArea { id: mchMa; anchors.fill: parent; hoverEnabled: true
             cursorShape: Qt.PointingHandCursor; onClicked: mch.flipped() }
     }
@@ -293,9 +291,7 @@ ShellRoot {
         radius: 16
         opacity: bt.enabled ? 1 : 0.45
         color: bt.primary ? (btMa.containsMouse ? Qt.lighter(Tok.accent, 1.1) : Tok.accent)
-                          : (btMa.containsMouse ? root.rowHover : root.groupFill)
-        border.width: bt.primary ? 0 : 1
-        border.color: root.groupRule
+                          : (btMa.containsMouse ? Tok.podFill : Tok.wellFill)
         scale: btMa.pressed ? 0.97 : 1
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
         IndText { id: btT; anchors.centerIn: parent; text: bt.text; sz: Tok.tDense; font.weight: Font.Medium
@@ -317,14 +313,14 @@ ShellRoot {
         IndText { text: fl.label; sz: Tok.tData; color: Tok.ink2; font.weight: Font.DemiBold }
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 34
-            radius: Tok.r + 2
-            color: Tok.light ? "#ffffff" : Tok.raised
-            border.width: 1
-            border.color: flIn.activeFocus ? Tok.accent : root.groupRule
+            implicitHeight: 36
+            radius: 18
+            color: Tok.wellFill
+            border.width: flIn.activeFocus ? 1 : 0
+            border.color: Tok.alpha(Tok.accent, 0.55)
             TextInput {
                 id: flIn
-                anchors.fill: parent; anchors.leftMargin: 11; anchors.rightMargin: 11
+                anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14
                 verticalAlignment: TextInput.AlignVCenter
                 clip: true; selectByMouse: true
                 color: Tok.ink; selectionColor: Tok.accent; selectedTextColor: Tok.accentInk
@@ -359,17 +355,16 @@ ShellRoot {
             MouseArea { anchors.fill: parent; onClicked: root.close() }
         }
 
-        Rectangle {
+        Glass {
             id: sheet
+            sheet: true
             anchors.centerIn: scrim
             anchors.verticalCenterOffset: (1 - motion.progress) * 16
             width: Math.min(1080, scrim.width - Tok.s12 * 2)
             height: Math.min(840, scrim.height - Tok.s12 * 2)
-            radius: Tok.rCard
-            color: Tok.bg
-            border.width: 1
-            border.color: root.groupRule
+            radius: Tok.rDrop + 2
             opacity: motion.progress
+            layer.enabled: opacity > 0 && opacity < 1
             scale: 0.98 + 0.02 * motion.progress
             MouseArea { anchors.fill: parent }
 

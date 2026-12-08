@@ -12,15 +12,11 @@ Rectangle {
     property bool on: false
     signal picked()
 
-    implicitWidth: chRow.implicitWidth + 22
-    implicitHeight: 28
-    radius: 7
-    color: on ? Tok.accent
-         : (chMa.containsMouse
-            ? (Tok.light ? Qt.rgba(0, 0, 0, 0.08) : Qt.rgba(1, 1, 1, 0.12))
-            : (Tok.light ? Qt.rgba(0, 0, 0, 0.045) : Qt.rgba(1, 1, 1, 0.06)))
-    border.width: 1
-    border.color: on ? Qt.rgba(0, 0, 0, 0.08) : root.cardBorder
+    implicitWidth: chRow.implicitWidth + 24
+    implicitHeight: 30
+    radius: 15
+    color: on ? Tok.primaryContainer
+         : (chMa.containsMouse ? Tok.podFill : Tok.wellFill)
     Behavior on color { ColorAnimation { duration: Tok.mMicro } }
 
     Row {
@@ -31,14 +27,14 @@ Rectangle {
             visible: ch.icon !== ""
             anchors.verticalCenter: parent.verticalCenter
             text: ch.icon; sz: 14
-            color: ch.on ? Tok.accentInk : Tok.ink2
+            color: ch.on ? Tok.containerInk : Tok.ink2
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             text: Tok.cap(ch.label)
-            color: ch.on ? Tok.accentInk : Tok.ink
+            color: ch.on ? Tok.containerInk : Tok.ink
             font.pixelSize: 12; font.family: ch.labelFont
-            font.weight: ch.on ? 600 : 400
+            font.weight: ch.on ? 600 : 500
         }
     }
     MouseArea {

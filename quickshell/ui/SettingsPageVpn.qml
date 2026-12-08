@@ -17,8 +17,8 @@ ColumnLayout {
                 Sym { text: "security"; sz: 19; filled: root.warpConnected; color: root.warpConnected ? "#34C759" : Tok.ink2; Layout.alignment: Qt.AlignVCenter }
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 1
-                    Text { text: "Cloudflare WARP"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
-                    Text { text: root.warpStatus; color: root.warpConnected ? "#34C759" : Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Cloudflare WARP"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: root.warpStatus; color: root.warpConnected ? "#34C759" : Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
                 }
                 Toggle { Layout.alignment: Qt.AlignVCenter; on: root.warpConnected; onToggled: root.warpToggle() }
             }
@@ -67,9 +67,10 @@ ColumnLayout {
                     Sym { text: modelData.type==="wireguard" ? "cable" : "vpn_key"; sz: 17
                         color: modelData.active ? theme.iris : (connecting ? theme.frost : (failed ? theme.bad : theme.faint)) }
                     ColumnLayout { spacing: 2; Layout.fillWidth: true
-                        Text { text: modelData.name; color: modelData.active ? theme.text : (connecting ? theme.frost : (failed ? theme.bad : theme.sub))
+                        Text { Layout.fillWidth: true; text: modelData.name; color: modelData.active ? theme.text : (connecting ? theme.frost : (failed ? theme.bad : theme.sub))
                             font.pixelSize: 13; font.family: Tok.sans; font.bold: modelData.active || connecting; elide: Text.ElideRight }
                         Text {
+                            Layout.fillWidth: true; elide: Text.ElideRight
                             text: connecting ? "connecting…" : (failed ? "Connection failed — please try again" : (modelData.active ? "Connected" : modelData.type))
                             color: connecting ? theme.frost : (failed ? theme.bad : (modelData.active ? theme.good : theme.faint))
                             font.pixelSize: 11; font.family: Tok.sans } }

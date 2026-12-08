@@ -10,11 +10,9 @@ Rectangle {
     signal picked(var key)
 
     Layout.fillWidth: true
-    implicitHeight: 30
-    radius: 8
-    color: Tok.light ? Qt.rgba(0, 0, 0, 0.06) : Qt.rgba(1, 1, 1, 0.07)
-    border.width: 1
-    border.color: Tok.light ? Qt.rgba(0, 0, 0, 0.05) : Qt.rgba(1, 1, 1, 0.06)
+    implicitHeight: 34
+    radius: 17
+    color: Tok.wellFill
 
     readonly property int selectedIndex: {
         for (var i = 0; i < model.length; i++) {
@@ -26,20 +24,18 @@ Rectangle {
     // Sliding active capsule
     Rectangle {
         visible: seg.selectedIndex >= 0 && seg.model.length > 0
-        y: 2
-        height: parent.height - 4
-        width: seg.model.length > 0 ? (parent.width - 4) / seg.model.length : 0
-        x: 2 + Math.max(0, seg.selectedIndex) * width
-        radius: 6
-        color: Tok.light ? "#ffffff" : Qt.rgba(1, 1, 1, 0.16)
-        border.width: 1
-        border.color: Tok.light ? Qt.rgba(0, 0, 0, 0.09) : Qt.rgba(1, 1, 1, 0.12)
+        y: 3
+        height: parent.height - 6
+        width: seg.model.length > 0 ? (parent.width - 6) / seg.model.length : 0
+        x: 3 + Math.max(0, seg.selectedIndex) * width
+        radius: 14
+        color: Tok.primaryContainer
         Behavior on x { NumberAnimation { duration: Tok.mFast; easing.type: Easing.OutCubic } }
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 2
+        anchors.margins: 3
         spacing: 0
         Repeater {
             model: seg.model
@@ -59,15 +55,15 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         text: cell.modelData.i || ""
                         sz: 14
-                        color: cell.sel ? Tok.ink : Tok.ink2
+                        color: cell.sel ? Tok.containerInk : Tok.ink2
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: cell.modelData.l
-                        color: cell.sel ? Tok.ink : Tok.ink2
+                        color: cell.sel ? Tok.containerInk : Tok.ink2
                         font.pixelSize: 12
                         font.family: Tok.sans
-                        font.weight: cell.sel ? 600 : 400
+                        font.weight: cell.sel ? 600 : 500
                     }
                 }
                 MouseArea {

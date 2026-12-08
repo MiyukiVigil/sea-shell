@@ -431,7 +431,7 @@ Scope {
                                         color: "transparent"; border.width: 2; border.color: parent.modelData
                                         visible: parent.sel }
                                     Text { anchors.centerIn: parent; visible: parent.sel; text: "check"
-                                        font.family: "Material Symbols Outlined"; font.pixelSize: 18; color: "#1b1b1b" }
+                                        font.family: "Material Symbols Rounded"; font.pixelSize: 18; color: "#1b1b1b" }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
@@ -464,13 +464,13 @@ Scope {
                             columns: 4; rowSpacing: 8; columnSpacing: 8
                             Repeater {
                                 model: Math.min(8, root.papers.length)
-                                Rectangle {
+                                ClippingRectangle {
                                     required property int index
                                     readonly property var w: root.papers[index]
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 96
                                     radius: 12
-                                    clip: true
+                                    contentUnderBorder: true
                                     color: root.groupFill
                                     border.width: wma.containsMouse ? 2 : 0
                                     border.color: Tok.accent

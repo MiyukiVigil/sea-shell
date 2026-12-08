@@ -82,6 +82,8 @@ ColumnLayout {
         on: root.apAutoPowerBattery
         onToggled: { root.apAutoPowerBattery = !root.apAutoPowerBattery; root.saveAppearance() }
     }
+    Section { title: "Thermal & Fan Curve"; icon: "mode_fan" }
+    FanCurveEditor {}
     Section { title: "Laptop lid action"; icon: "laptop" }
     RowLayout {
         Layout.fillWidth: true; spacing: 8

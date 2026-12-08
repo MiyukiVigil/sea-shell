@@ -1,17 +1,19 @@
-// sea-shell — one widget: clock, weather, system, media, calendar, batteries, network,
-// notifications, a quote, a photo, AI usage, GitHub, pomodoro, clipboard, or tide pool.
+// sea-shell — Material You widgets with sea-shell's coastal instrument voice.
 //
-// SHAPED LIKE macOS, DRESSED LIKE MATERIAL 3, SPEAKING SEA-SHELL. macOS gives the structure:
-// three size classes, and each class is its own layout rather than the same one stretched — a
-// small widget says one thing, a medium one adds the next most useful thing beside it, a large
-// one adds the detail. Material 3 gives the shapes and colour roles: tonal containers, the
-// scalloped dial that has been this shell's clock all along, filled rounded symbols, a play
-// button that turns from a circle into a squircle while it plays. And the voice is the shell's
-// own: its font, its palette, one accent, nothing translucent.
+// Fifteen desktop & gallery widgets: clock, weather, system, media, calendar, batteries,
+// network, notifications, quote, photo, AI usage, GitHub, pomodoro, clipboard, and tide pool.
 //
-// Everything is measured in `u`, the widget's size over its class's design size, so a widget
-// enlarged on the desktop is the same drawing, larger, and never a reflowed one.
+// MATERIAL YOU STRUCTURE, SEA-SHELL VOICE:
+// - Three size classes ("s", "m", "l"), each its own layout measured in `u` so enlarging
+//   scales cleanly rather than reflowing.
+// - Full dynamic tonal surface hierarchy derived from the active accent hue (surface,
+//   surfLow, surfHigh, primaryContainer, plus a harmonic coastal seaTone companion),
+//   adapting smoothly across light/dark themes and card/glass/clear/bare surfaces.
+// - Expressive M3 geometry (generous concentric radii, scalloped & cookie clock faces,
+//   squircle play/pause morphing, pill forecast pods, squiggly wave seekbar) paired with
+//   sea-shell's coastal swell silhouettes and tabular instrument typography.
 import Quickshell
+import Quickshell.Widgets
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
@@ -21,18 +23,16 @@ import Qt.labs.folderlistmodel
 Rectangle {
     id: card
     property string kind: "clock"
-    // "s" | "m" | "l". Left empty, it is read from the shape it was given: wide is medium,
-    // square is small until it is large enough to be large.
+    // "s" | "m" | "l". Left empty, read from the shape it was given.
     property string size: ""
     property string mediaPart: "all"
-    // the clock's face: "dial" (scalloped), "cookie" (fewer, deeper lobes and a second-hand
-    // dot riding the rim), "digital", or "stacked" (hours over minutes)
+    // clock faces: "dial" (12-lobe scalloped), "cookie" (8-lobe deep clover with numerals),
+    // "digital", or "stacked" (expressive hours over minutes)
     property string face: "dial"
-    // photo: the folder it shows (DesktopItem resolves the widget's `src` to a path)
+    // photo: folder path or ready list [{ u, cap }]
     property string photoDir: ""
-    // ...or a ready list of pictures [{ u, cap }] (the wallpapers, as stills: see WallStills.qml)
     property var photoList: []
-    readonly property bool analog: face === "dial" || face === "cookie"      // "controls": only the transport row (the bar's media drop-down)
+    readonly property bool analog: face === "dial" || face === "cookie"
     property var readings: ({})
     property var player: null
     property var viz: []
@@ -48,13 +48,53 @@ Rectangle {
     property color ok: "#1b7a4b"
     property string uiFont: "Adwaita Sans"
     property bool reducedMotion: false
-    // No card: the drawing stands on its own, as the scalloped dial does on a wallpaper.
+    // No card chrome: stands directly on the wallpaper (e.g. small analog clock).
     property bool bare: false
-    // How much of the card is drawn, 0..1: 1 a solid card, about half for glass, 0 for none.
-    // Only the card's own fill: the content on it stays at full strength.
+    // Card fill opacity 0..1 (1 solid, ~0.55 glass, 0 clear).
     property real fill: 1
-    // the small tiles on a card (forecast days, details) thin out with it
-    readonly property color tile: Qt.rgba(surface.r, surface.g, surface.b, 0.3 + 0.7 * fill)
+
+    // ---- Material You + Sea-Shell derived tonal palette ----
+    readonly property bool isLight: surface.hslLightness > 0.5
+    readonly property real _h: accent.hslHue >= 0 ? accent.hslHue : 0.54
+    readonly property real _s: accent.hslSaturation
+    readonly property bool _mono: _s < 0.06
+    readonly property real _sm: _mono ? 0 : 1
+
+    // Surface container hierarchy (Material 3 tonal elevation)
+    readonly property color surfHigh: isLight
+        ? Qt.hsla(_h, 0.14 * _sm, 0.992, 1)
+        : Qt.hsla(_h, 0.14 * _sm, 0.156, 1)
+    readonly property color surfLow: isLight
+        ? Qt.hsla(_h, 0.16 * _sm, 0.916, 1)
+        : Qt.hsla(_h, 0.17 * _sm, 0.078, 1)
+    readonly property color primaryContainer: isLight
+        ? Qt.hsla(_h, 0.42 * _sm, 0.895, 1)
+        : Qt.hsla(_h, 0.36 * _sm, 0.195, 1)
+    readonly property color containerInk: isLight
+        ? Qt.hsla(_h, 0.48 * _sm, 0.16, 1)
+        : Qt.hsla(_h, 0.35 * _sm, 0.93, 1)
+
+    // Sea-shell coastal companion tone (tertiary harmony shifted along the hue wheel)
+    readonly property real _seaH: (_h > 0.44 && _h < 0.62) ? ((_h + 0.09) % 1) : ((_h + 0.075) % 1)
+    readonly property color seaTone: isLight
+        ? Qt.hsla(_seaH, 0.48 * _sm, 0.38, 1)
+        : Qt.hsla(_seaH, 0.52 * _sm, 0.66, 1)
+    readonly property color seaWash: isLight
+        ? Qt.hsla(_seaH, 0.40 * _sm, 0.875, 1)
+        : Qt.hsla(_seaH, 0.34 * _sm, 0.215, 1)
+
+    // Fill-aware nested pods, wells, and pill chips (fade gracefully in glass/clear modes)
+    readonly property bool isSolid: !controlsOnly && !bare && kind !== "photo" && fill >= 0.95
+    readonly property bool showSwell: !bare && fill > 0.05
+    readonly property color tile: Qt.rgba(surfHigh.r, surfHigh.g, surfHigh.b, 0.18 + 0.82 * fill)
+    readonly property color podFill: Qt.rgba(surfHigh.r, surfHigh.g, surfHigh.b, 0.18 + 0.80 * fill)
+    readonly property color wellFill: Qt.rgba(surfLow.r, surfLow.g, surfLow.b, 0.14 + 0.80 * fill)
+    readonly property color accentPodFill: Qt.rgba(primaryContainer.r, primaryContainer.g, primaryContainer.b, 0.18 + 0.82 * fill)
+    readonly property color pillBg: Qt.rgba(accent.r, accent.g, accent.b, isLight ? (0.11 + 0.04 * fill) : (0.18 + 0.05 * fill))
+    readonly property color hairline: Qt.rgba(ink.r, ink.g, ink.b, isLight ? 0.08 : 0.10)
+    readonly property color trackColor: Qt.rgba(ink.r, ink.g, ink.b, isLight ? 0.11 : 0.15)
+    readonly property color swell1: Qt.rgba(accent.r, accent.g, accent.b, (isLight ? 0.11 : 0.14) * fill)
+    readonly property color swell2: Qt.rgba(seaTone.r, seaTone.g, seaTone.b, (isLight ? 0.08 : 0.10) * fill)
 
     readonly property string cls: {
         if (card.size === "s" || card.size === "m" || card.size === "l") return card.size;
@@ -65,19 +105,33 @@ Rectangle {
     readonly property real designW: cls === "s" ? 170 : 360
     readonly property real designH: cls === "l" ? 376 : 170
     readonly property real u: Math.max(0.55, Math.min(card.width / designW, card.height / designH))
-    readonly property real pad: 16 * u
+    readonly property real pad: 15 * u
 
     property date now: new Date()
     property real playPosition: player ? player.position : 0
     readonly property bool playing: !!player && !!player.isPlaying
     readonly property bool controlsOnly: kind === "media" && mediaPart === "controls"
 
-    radius: controlsOnly ? 0 : Math.min(30, 22 * u)
-    readonly property color base: (kind === "weather" || kind === "ai" || (kind === "clock" && cls === "s")) ? container : surface
-    color: controlsOnly || bare || kind === "photo" ? "transparent" : Qt.rgba(base.r, base.g, base.b, fill)
-    border.width: controlsOnly || bare ? 0 : 1
-    border.color: Qt.rgba(ink.r, ink.g, ink.b, 0.07 * Math.max(fill, 0.4))
-    clip: true
+    // Material You generous concentric outer radius
+    radius: controlsOnly ? 0 : Math.min(34, 26 * u)
+    readonly property color base: (kind === "weather" || kind === "ai" || kind === "quote"
+                                   || (kind === "clock" && cls === "s")) ? primaryContainer : surface
+    color: controlsOnly || bare || kind === "photo" || fill <= 0.005 ? "transparent" : Qt.rgba(base.r, base.g, base.b, fill)
+    border.width: isSolid ? 1 : 0
+    border.color: isSolid ? Qt.rgba(ink.r, ink.g, ink.b, isLight ? 0.08 : 0.12) : "transparent"
+    clip: card.fill > 0.05 || card.kind === "photo" || card.kind === "tide"
+
+    // Subtle top sea-glass sheen rim on solid cards only (never on glass or clear)
+    Rectangle {
+        visible: card.isSolid
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Math.max(0, card.radius - 1)
+        color: "transparent"
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, card.isLight ? 0.45 : 0.07)
+        z: 10
+    }
 
     Timer {
         interval: 1000; repeat: true
@@ -116,54 +170,75 @@ Rectangle {
         color: card.ink; font.family: card.uiFont; elide: Text.ElideRight
         renderType: Text.QtRendering
     }
-    // Rounded outlines. The filled style (FILL 1) of the variable font draws with holes and
-    // speckles under this Qt, so it is not used.
+    // Rounded outlines. FILL 1 of the variable font draws with holes under this Qt, so FILL stays 0.
     component Symbol: Text {
         color: card.accent
         font.family: "Material Symbols Rounded"
-        font.variableAxes: ({ "FILL": 0, "wght": 400 })
+        font.variableAxes: ({ "FILL": 0, "wght": 500 })
         font.pixelSize: 24
     }
-    // The line every macOS widget opens with: a small coloured glyph and what this is.
-    component Header: Row {
+    // Material You tonal pill header: a compact capsule with icon and title.
+    component Header: Rectangle {
+        id: hdr
         property string icon: ""
         property string text: ""
         property color tint: card.accent
-        spacing: 5 * card.u
-        Symbol { text: parent.icon; color: parent.tint; font.pixelSize: 14 * card.u; anchors.verticalCenter: parent.verticalCenter }
-        Label { text: parent.text.toUpperCase(); color: parent.tint; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold
-            font.letterSpacing: 1.1 * card.u; anchors.verticalCenter: parent.verticalCenter }
+        property color pillColor: card.pillBg
+        readonly property real padX: 7 * card.u
+        readonly property real gap: 4.5 * card.u
+        readonly property real iconW: hdr.icon.length > 0 ? (13 * card.u + gap) : 0
+        implicitWidth: hdrLbl.implicitWidth + iconW + padX * 2 + 4 * card.u
+        width: Math.min(implicitWidth, parent ? Math.max(40, parent.width) : implicitWidth)
+        implicitHeight: 22 * card.u
+        radius: height / 2
+        color: pillColor
+        Symbol {
+            visible: hdr.icon.length > 0
+            anchors.left: parent.left; anchors.leftMargin: hdr.padX
+            anchors.verticalCenter: parent.verticalCenter
+            text: hdr.icon; color: hdr.tint; font.pixelSize: 13 * card.u
+        }
+        Label {
+            id: hdrLbl
+            anchors.left: parent.left; anchors.leftMargin: hdr.padX + hdr.iconW
+            anchors.right: parent.right; anchors.rightMargin: hdr.padX
+            anchors.verticalCenter: parent.verticalCenter
+            text: hdr.text; color: hdr.tint
+            font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold
+            font.letterSpacing: 0.3 * card.u
+        }
     }
 
     // =====================================================================================
-    // CLOCK
+    // CLOCK — Android Material You Clock (scalloped dial, expressive cookie, digital, stacked)
     // =====================================================================================
-    // The scalloped face: twelve soft lobes, as Material's "cookie" shape, in the accent. Drawn
-    // again each second only while the widget can be seen.
-    // Shapes, not a Canvas: a Canvas holds a raster copy of itself, and the first one in the
-    // shell pulls in the whole 2D context machinery and its threads. Each Shape sits in a plain
-    // Item: a Shape's implicit size follows its paths, so a layout sizing it from that would
-    // move the hands, which resize the Shape, which moves the hands.
     component Dial: Item {
         id: dial
         property bool numerals: false
         property bool seconds: true
-        readonly property real r: width * .47
+        readonly property real r: width * .48
         readonly property real cx: width / 2
         readonly property real cy: height / 2
         readonly property bool cookie: card.face === "cookie"
         readonly property int sec: card.now.getSeconds()
         readonly property real minute: card.now.getMinutes() + sec / 60
         readonly property real hour: (card.now.getHours() % 12) + minute / 60
-        readonly property point hourEnd: at(hour * 30, .44)
-        readonly property point minuteEnd: at(minute * 6, .64)
-        readonly property point secondEnd: at(sec * 6, .70)
-        readonly property point secondDot: at(sec * 6, .80)
         readonly property bool showSeconds: seconds && !card.reducedMotion
-        readonly property color tickInk: Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, .55)
+        readonly property color bodyFill: cookie ? card.primaryContainer : card.accent
+        readonly property color ringFill: cookie
+            ? Qt.rgba(card.accent.r, card.accent.g, card.accent.b, card.isLight ? 0.13 : 0.20)
+            : Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, 0.10)
+        readonly property color hourCol: cookie ? card.containerInk : card.accentInk
+        readonly property color minCol: cookie ? card.accent : card.accentInk
+        readonly property color secCol: cookie ? card.seaTone : card.seaWash
+        readonly property color tickInk: cookie
+            ? Qt.rgba(card.containerInk.r, card.containerInk.g, card.containerInk.b, 0.42)
+            : Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, 0.55)
+        // Static scalloped face (91 pts, built ONCE — never re-tessellated on clock ticks)
         readonly property var outline: {
-            var out = [], lobes = cookie ? 7 : 12, depth = cookie ? .09 : .06;
-            for (var i = 0; i <= 360; i += 2) {
+            if (!dial.visible || dial.width <= 2) return [];
+            var out = [], lobes = cookie ? 8 : 12, depth = cookie ? .085 : .055;
+            for (var i = 0; i <= 360; i += 4) {
                 var a = i * Math.PI / 180, rr = r * (1 - depth + depth * Math.cos(a * lobes));
                 out.push(Qt.point(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr));
             }
@@ -174,111 +249,276 @@ Rectangle {
             return Qt.point(cx + Math.sin(a) * r * len, cy - Math.cos(a) * r * len);
         }
         function ticks(major) {
+            if (!dial.visible || dial.width <= 2) return [];
             var out = [];
-            for (var k = 0; k < 12; k++)
-                if ((k % 3 === 0) === major) out.push([at(k * 30, .70), at(k * 30, major ? .80 : .77)]);
+            for (var k = 0; k < 12; k++) {
+                if (cookie && k % 3 === 0) continue;
+                if ((k % 3 === 0) === major) out.push([at(k * 30, .71), at(k * 30, major ? .82 : .77)]);
+            }
             return out;
         }
+        // Static face Shape: tessellated ONCE, zero per-second CurveRenderer work
         Shape {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
-            ShapePath { fillColor: card.accent; strokeWidth: -1; PathPolyline { path: dial.outline } }
+            visible: dial.visible && dial.width > 2
             ShapePath {
-                strokeColor: dial.tickInk; strokeWidth: Math.max(1, dial.r * .045); fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                fillColor: dial.bodyFill
+                strokeColor: dial.cookie ? Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.24) : "transparent"
+                strokeWidth: dial.cookie ? Math.max(1, dial.r * 0.02) : -1
+                PathPolyline { path: dial.outline }
+            }
+            ShapePath {
+                fillColor: dial.ringFill; strokeWidth: -1
+                PathAngleArc {
+                    centerX: dial.cx; centerY: dial.cy
+                    radiusX: dial.r * (dial.cookie ? 0.49 : 0.62); radiusY: radiusX
+                    startAngle: 0; sweepAngle: 360
+                }
+            }
+            ShapePath {
+                strokeColor: dial.tickInk; strokeWidth: Math.max(1.5, dial.r * .05); fillColor: "transparent"; capStyle: ShapePath.RoundCap
                 PathMultiline { paths: dial.ticks(true) }
             }
             ShapePath {
-                strokeColor: dial.tickInk; strokeWidth: Math.max(1, dial.r * .022); fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                strokeColor: dial.tickInk; strokeWidth: Math.max(1, dial.r * .024); fillColor: "transparent"; capStyle: ShapePath.RoundCap
                 PathMultiline { paths: dial.ticks(false) }
             }
-            ShapePath {
-                strokeColor: card.accentInk; strokeWidth: Math.max(3, dial.r * .085); fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: dial.cx; startY: dial.cy
-                PathLine { x: dial.hourEnd.x; y: dial.hourEnd.y }
+        }
+        // GPU-rotated hands (pure 2-triangle transforms — zero curve re-tessellation on ticks!)
+        // Hour hand
+        Item {
+            x: dial.cx; y: dial.cy; rotation: dial.hour * 30
+            Rectangle {
+                readonly property real w: Math.max(3.5, dial.r * 0.115)
+                readonly property real h: dial.r * 0.43 + w * 0.5
+                x: -w / 2; y: -h + w / 2; width: w; height: h; radius: w / 2
+                color: dial.hourCol; antialiasing: true
             }
-            ShapePath {
-                strokeColor: card.accentInk; strokeWidth: Math.max(2, dial.r * .055); fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: dial.cx; startY: dial.cy
-                PathLine { x: dial.minuteEnd.x; y: dial.minuteEnd.y }
+        }
+        // Minute hand
+        Item {
+            x: dial.cx; y: dial.cy; rotation: dial.minute * 6
+            Rectangle {
+                readonly property real w: Math.max(2.5, dial.r * 0.065)
+                readonly property real h: dial.r * 0.66 + w * 0.5
+                x: -w / 2; y: -h + w / 2; width: w; height: h; radius: w / 2
+                color: dial.minCol; antialiasing: true
             }
-            ShapePath {
-                strokeColor: dial.showSeconds && !dial.cookie ? card.container : "transparent"
-                strokeWidth: Math.max(1, dial.r * .02); fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: dial.cx; startY: dial.cy
-                PathLine { x: dial.secondEnd.x; y: dial.secondEnd.y }
+        }
+        // Second needle (dial) or orbiting sea-bead (cookie)
+        Item {
+            visible: dial.showSeconds
+            x: dial.cx; y: dial.cy; rotation: dial.sec * 6
+            Rectangle {
+                visible: !dial.cookie
+                readonly property real w: Math.max(1.2, dial.r * 0.024)
+                readonly property real h: dial.r * 0.71
+                x: -w / 2; y: -h; width: w; height: h; radius: w / 2
+                color: dial.secCol; antialiasing: true
             }
-            ShapePath {
-                fillColor: dial.showSeconds && dial.cookie ? card.container : "transparent"; strokeWidth: -1
-                PathAngleArc { centerX: dial.secondDot.x; centerY: dial.secondDot.y
-                    radiusX: dial.r * .055; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
+            Rectangle {
+                readonly property real d: dial.r * (dial.cookie ? 0.108 : 0.084)
+                x: -d / 2; y: -dial.r * (dial.cookie ? 0.82 : 0.71) - d / 2
+                width: d; height: d; radius: d / 2
+                color: dial.secCol; antialiasing: true
             }
-            ShapePath {
-                fillColor: card.accentInk; strokeWidth: -1
-                PathAngleArc { centerX: dial.cx; centerY: dial.cy; radiusX: dial.r * .07; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
+        }
+        // Center jewel pin
+        Rectangle {
+            readonly property real d: dial.r * 0.17
+            x: dial.cx - d / 2; y: dial.cy - d / 2; width: d; height: d; radius: d / 2
+            color: dial.hourCol; antialiasing: true
+            Rectangle {
+                anchors.centerIn: parent; width: parent.width * 0.38; height: width; radius: width / 2
+                color: dial.bodyFill; antialiasing: true
+            }
+        }
+        // Expressive Pixel-style cardinal numerals on the cookie face
+        Repeater {
+            model: !dial.visible || !dial.cookie || dial.width < 68 ? 0 : [
+                { t: "12", deg: 0 }, { t: "3", deg: 90 }, { t: "6", deg: 180 }, { t: "9", deg: 270 }
+            ]
+            delegate: Label {
+                required property var modelData
+                readonly property point pt: dial.at(modelData.deg, 0.65)
+                x: pt.x - width / 2
+                y: pt.y - height / 2
+                text: modelData.t
+                color: dial.hourCol
+                font.pixelSize: Math.max(8, dial.r * 0.22)
+                font.weight: Font.Bold
+                font.features: { "tnum": 1 }
             }
         }
     }
 
-    // hours over minutes, the Material 3 expressive clock: hours in the accent, minutes in ink
+    // Material 3 Expressive stacked clock: bold accent hours over ink minutes
     component StackedFace: Column {
         property real px: 60
-        spacing: -px * .18
-        Label { text: Qt.formatDateTime(card.now, "HH"); color: card.accent; font.pixelSize: parent.px; font.weight: Font.Bold; font.features: { "tnum": 1 } }
-        Label { text: Qt.formatDateTime(card.now, "mm"); color: card.ink; font.pixelSize: parent.px; font.weight: Font.Bold; font.features: { "tnum": 1 } }
+        spacing: -px * .20
+        Label {
+            text: Qt.formatDateTime(card.now, "HH"); color: card.accent
+            font.pixelSize: parent.px; font.weight: Font.Bold; font.features: { "tnum": 1 }
+            font.letterSpacing: -px * 0.03
+        }
+        Label {
+            text: Qt.formatDateTime(card.now, "mm"); color: card.ink
+            font.pixelSize: parent.px; font.weight: Font.Bold; font.features: { "tnum": 1 }
+            font.letterSpacing: -px * 0.03
+        }
     }
 
-    // small: the face alone, as macOS's clock widget is
-    // Instantiate only the selected kind/size; keep it resident while hidden.
+    // small clock
     Loader {
         anchors.fill: parent
         active: card.kind === "clock" && card.cls === "s"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "clock" && card.cls === "s"
-                anchors.fill: parent; anchors.margins: card.pad * .7
-                Dial { visible: card.analog; anchors.centerIn: parent; width: Math.min(parent.width, parent.height); height: width }
-                Column {
-                    visible: card.face === "digital"; anchors.centerIn: parent; spacing: 2 * card.u
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(card.now, "dddd").toUpperCase(); color: card.accent
-                        font.pixelSize: 10 * card.u; font.weight: Font.DemiBold; font.letterSpacing: 1.2 * card.u }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(card.now, "HH:mm")
-                        font.pixelSize: 38 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 } }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: Qt.formatDateTime(card.now, "d MMM"); color: card.secondary; font.pixelSize: 11 * card.u }
+                anchors.fill: parent
+                TideWave {
+                    visible: !card.analog && card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.42
+                    color1: card.swell1; color2: card.swell2; level: 0.42; amp: 4.5 * card.u; phase: 0.6
                 }
-                StackedFace { visible: card.face === "stacked"; anchors.centerIn: parent; px: 62 * card.u }
+                Item {
+                    anchors.fill: parent; anchors.margins: card.analog ? card.pad * .55 : card.pad
+                    Dial {
+                        visible: card.analog; anchors.centerIn: parent
+                        width: Math.min(parent.width, parent.height); height: width
+                    }
+                    // Digital small: weekday pill, bold time, date + subtle minute wave
+                    ColumnLayout {
+                        visible: card.face === "digital"
+                        anchors.fill: parent; spacing: 2 * card.u
+                        Rectangle {
+                            Layout.alignment: Qt.AlignHCenter
+                            implicitWidth: sDayL.implicitWidth + 14 * card.u; implicitHeight: 20 * card.u; radius: height / 2
+                            color: card.accent
+                            Label {
+                                id: sDayL; anchors.centerIn: parent
+                                text: Qt.formatDateTime(card.now, "ddd · d MMM").toUpperCase()
+                                color: card.accentInk; font.pixelSize: 9.5 * card.u; font.weight: Font.Bold; font.letterSpacing: 0.6 * card.u
+                            }
+                        }
+                        Item { Layout.fillHeight: true }
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: Qt.formatDateTime(card.now, "HH:mm")
+                            font.pixelSize: 42 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                            font.letterSpacing: -1.2 * card.u
+                        }
+                        Item { Layout.fillHeight: true }
+                        WaveBar {
+                            Layout.fillWidth: true; implicitHeight: 10 * card.u
+                            value: (card.now.getSeconds() + 1) / 60
+                            playing: !card.reducedMotion; active: card.active; interactive: false
+                            showThumb: false; reducedMotion: card.reducedMotion
+                            accent: card.accent; track: card.trackColor
+                            thickness: 2.6 * card.u; wavelength: 16 * card.u; amplitude: 1.8 * card.u
+                        }
+                    }
+                    // Stacked small: expressive stacked numerals + date pill
+                    Item {
+                        visible: card.face === "stacked"
+                        anchors.fill: parent
+                        StackedFace {
+                            anchors.centerIn: parent; anchors.verticalCenterOffset: -6 * card.u
+                            px: 58 * card.u
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
+                            width: stDate.implicitWidth + 14 * card.u; height: 19 * card.u; radius: height / 2
+                            color: card.podFill
+                            Label {
+                                id: stDate; anchors.centerIn: parent
+                                text: Qt.formatDateTime(card.now, "ddd, d MMM")
+                                color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    // medium: the time to read, the face to glance at
-    // Instantiate only the selected kind/size; keep it resident while hidden.
+
+    // medium clock
     Loader {
         anchors.fill: parent
         active: card.kind === "clock" && card.cls === "m"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "clock" && card.cls === "m"
-                anchors.fill: parent; anchors.margins: card.pad
-                StackedFace { id: mStack; visible: card.face === "stacked"; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; px: 64 * card.u }
-                Column {
-                    anchors.left: card.face === "stacked" ? mStack.right : parent.left
-                    anchors.leftMargin: card.face === "stacked" ? card.pad : 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - (card.analog ? clockFace.width + card.pad : 0) - (card.face === "stacked" ? mStack.width + card.pad : 0)
-                    spacing: 2 * card.u
-                    Label { text: Qt.formatDateTime(card.now, "dddd").toUpperCase(); color: card.accent
-                        font.pixelSize: 11 * card.u; font.weight: Font.DemiBold; font.letterSpacing: 1.2 * card.u }
-                    Label { visible: card.face !== "stacked"; width: parent.width; text: Qt.formatDateTime(card.now, "HH:mm")
-                        font.pixelSize: (card.face === "digital" ? 58 : 46) * card.u; font.weight: card.face === "digital" ? Font.Bold : Font.DemiBold
-                        font.features: { "tnum": 1 } }
-                    Label { width: parent.width; text: Qt.formatDateTime(card.now, "d MMMM yyyy"); color: card.secondary; font.pixelSize: 12 * card.u }
+                anchors.fill: parent
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.44
+                    color1: card.swell1; color2: card.swell2; level: 0.36; amp: 5 * card.u; phase: 1.1
                 }
-                Dial { id: clockFace; visible: card.analog; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(parent.height, parent.width * .42); height: width }
+                Item {
+                    anchors.fill: parent; anchors.margins: card.pad
+                    // Stacked pill pod on the left when stacked face is active
+                    Rectangle {
+                        id: mStackPod
+                        visible: card.face === "stacked"
+                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                        width: 112 * card.u; radius: 20 * card.u
+                        color: card.accentPodFill
+                        StackedFace { anchors.centerIn: parent; px: 54 * card.u }
+                    }
+                    Column {
+                        anchors.left: card.face === "stacked" ? mStackPod.right : parent.left
+                        anchors.leftMargin: card.face === "stacked" ? 14 * card.u : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - (card.analog ? clockFace.width + 14 * card.u : 0) - (card.face === "stacked" ? mStackPod.width + 14 * card.u : 0)
+                        spacing: 4 * card.u
+                        Rectangle {
+                            width: mDayL.implicitWidth + 16 * card.u; height: 22 * card.u; radius: height / 2
+                            color: card.pillBg
+                            Label {
+                                id: mDayL; anchors.centerIn: parent
+                                text: Qt.formatDateTime(card.now, "dddd")
+                                color: card.accent; font.pixelSize: 11 * card.u; font.weight: Font.DemiBold
+                            }
+                        }
+                        Label {
+                            visible: card.face !== "stacked"; width: parent.width
+                            text: Qt.formatDateTime(card.now, "HH:mm")
+                            font.pixelSize: (card.face === "digital" ? 58 : 48) * card.u
+                            font.weight: Font.Bold; font.letterSpacing: -1.4 * card.u
+                            font.features: { "tnum": 1 }
+                        }
+                        Label {
+                            width: parent.width
+                            text: Qt.formatDateTime(card.now, "d MMMM yyyy")
+                            color: card.secondary; font.pixelSize: 12.5 * card.u; font.weight: Font.Medium
+                        }
+                        WaveBar {
+                            visible: card.face === "digital" || card.face === "stacked"
+                            width: Math.min(parent.width, 160 * card.u); height: 10 * card.u
+                            value: (card.now.getSeconds() + 1) / 60
+                            playing: !card.reducedMotion; active: card.active; interactive: false
+                            showThumb: false; reducedMotion: card.reducedMotion
+                            accent: card.accent; track: card.trackColor
+                            thickness: 2.5 * card.u; wavelength: 18 * card.u; amplitude: 1.8 * card.u
+                        }
+                    }
+                    Dial {
+                        id: clockFace; visible: card.analog
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(parent.height, parent.width * .43); height: width
+                    }
+                }
             }
         }
     }
-    // large: the day, and the month around it
-    // Instantiate only the selected kind/size; keep it resident while hidden.
+
+    // large clock: sculpted top time pod + crisp Material You month calendar
     Loader {
         anchors.fill: parent
         active: card.kind === "clock" && card.cls === "l"
@@ -287,44 +527,78 @@ Rectangle {
                 visible: card.kind === "clock" && card.cls === "l"
                 anchors.fill: parent; anchors.margins: card.pad
                 spacing: 10 * card.u
-                RowLayout {
-                    Layout.fillWidth: true; spacing: card.pad
-                    Column {
-                        Layout.fillWidth: true; spacing: 2 * card.u
-                        Label { text: Qt.formatDateTime(card.now, "dddd").toUpperCase(); color: card.accent
-                            font.pixelSize: 11 * card.u; font.weight: Font.DemiBold; font.letterSpacing: 1.2 * card.u }
-                        Label { visible: card.face !== "stacked"; text: Qt.formatDateTime(card.now, "HH:mm"); font.pixelSize: 42 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                        Label { text: Qt.formatDateTime(card.now, "d MMMM"); color: card.secondary; font.pixelSize: 12 * card.u }
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: 118 * card.u
+                    radius: 20 * card.u; color: card.accentPodFill; clip: true
+                    TideWave {
+                        visible: card.showSwell
+                        bottomRadius: 20 * card.u
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        height: parent.height * 0.48; color1: card.swell1; color2: card.swell2
+                        level: 0.45; amp: 4 * card.u; phase: 0.3
                     }
-                    Dial { visible: card.analog; Layout.preferredWidth: 96 * card.u; Layout.preferredHeight: 96 * card.u }
-                    StackedFace { visible: card.face === "stacked"; px: 50 * card.u }
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 12 * card.u; spacing: 10 * card.u
+                        Column {
+                            Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2 * card.u
+                            Rectangle {
+                                width: lDayL.implicitWidth + 14 * card.u; height: 20 * card.u; radius: height / 2
+                                color: card.podFill
+                                Label {
+                                    id: lDayL; anchors.centerIn: parent
+                                    text: Qt.formatDateTime(card.now, "dddd").toUpperCase()
+                                    color: card.accent; font.pixelSize: 9.5 * card.u; font.weight: Font.Bold; font.letterSpacing: 0.8 * card.u
+                                }
+                            }
+                            Label {
+                                visible: card.face !== "stacked"
+                                text: Qt.formatDateTime(card.now, "HH:mm")
+                                font.pixelSize: 42 * card.u; font.weight: Font.Bold; font.letterSpacing: -1.2 * card.u
+                                font.features: { "tnum": 1 }; color: card.containerInk
+                            }
+                            Label {
+                                text: Qt.formatDateTime(card.now, "d MMMM yyyy")
+                                color: card.secondary; font.pixelSize: 12 * card.u; font.weight: Font.Medium
+                            }
+                        }
+                        Dial { visible: card.analog; Layout.preferredWidth: 92 * card.u; Layout.preferredHeight: 92 * card.u }
+                        StackedFace { visible: card.face === "stacked"; px: 46 * card.u }
+                    }
                 }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Qt.rgba(card.ink.r, card.ink.g, card.ink.b, .08) }
-                // month grid, Monday first
-                GridLayout {
-                    id: month
+                // Month grid nestled in a tonal container, Monday first
+                Rectangle {
                     Layout.fillWidth: true; Layout.fillHeight: true
-                    columns: 7; rowSpacing: 2 * card.u; columnSpacing: 0
-                    readonly property var cells: {
-                        var d = card.now, first = new Date(d.getFullYear(), d.getMonth(), 1);
-                        var lead = (first.getDay() + 6) % 7, days = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-                        var out = ["M", "T", "W", "T", "F", "S", "S"].map(function (l) { return { l: l, head: true } });
-                        for (var i = 0; i < lead; i++) out.push({ l: "" });
-                        for (var n = 1; n <= days; n++) out.push({ l: "" + n, today: n === d.getDate(), weekend: ((lead + n - 1) % 7) >= 5 });
-                        return out;
-                    }
-                    Repeater {
-                        model: !parent.visible ? 0 : month.cells
-                        delegate: Item {
-                            required property var modelData
-                            Layout.fillWidth: true; implicitHeight: 24 * card.u
-                            Rectangle { anchors.centerIn: parent; width: 24 * card.u; height: width; radius: width / 2
-                                visible: !!modelData.today; color: card.accent }
-                            Label { anchors.centerIn: parent; text: modelData.l
-                                color: modelData.today ? card.accentInk : modelData.head ? card.accent
-                                     : modelData.weekend ? card.secondary : card.ink
-                                font.pixelSize: (modelData.head ? 10 : 12) * card.u
-                                font.weight: modelData.head || modelData.today ? Font.DemiBold : Font.Normal }
+                    radius: 18 * card.u; color: card.podFill
+                    GridLayout {
+                        id: month
+                        anchors.fill: parent; anchors.margins: 10 * card.u
+                        columns: 7; rowSpacing: 2 * card.u; columnSpacing: 0
+                        readonly property var cells: {
+                            var d = card.now, first = new Date(d.getFullYear(), d.getMonth(), 1);
+                            var lead = (first.getDay() + 6) % 7, days = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+                            var out = ["M", "T", "W", "T", "F", "S", "S"].map(function (l) { return { l: l, head: true } });
+                            for (var i = 0; i < lead; i++) out.push({ l: "" });
+                            for (var n = 1; n <= days; n++) out.push({ l: "" + n, today: n === d.getDate(), weekend: ((lead + n - 1) % 7) >= 5 });
+                            return out;
+                        }
+                        Repeater {
+                            model: !parent.visible ? 0 : month.cells
+                            delegate: Item {
+                                required property var modelData
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Rectangle {
+                                    anchors.centerIn: parent; width: 25 * card.u; height: width; radius: 10 * card.u
+                                    visible: !!modelData.today; color: card.accent
+                                }
+                                Label {
+                                    anchors.centerIn: parent; text: modelData.l
+                                    color: modelData.today ? card.accentInk : modelData.head ? card.accent
+                                         : modelData.weekend ? card.secondary : card.ink
+                                    font.pixelSize: (modelData.head ? 10 : 12) * card.u
+                                    font.weight: modelData.head || modelData.today ? Font.Bold : Font.Normal
+                                    font.features: { "tnum": 1 }
+                                }
+                            }
                         }
                     }
                 }
@@ -333,53 +607,80 @@ Rectangle {
     }
 
     // =====================================================================================
-    // WEATHER
+    // WEATHER — Pixel Material You Weather × Coastal Horizon
     // =====================================================================================
     readonly property var wx: card.readings || ({})
     readonly property var forecast: (card.wx.wxForecast || []).slice(0, card.cls === "s" ? 0 : 3)
     readonly property var today: (card.wx.wxForecast && card.wx.wxForecast.length) ? card.wx.wxForecast[0] : null
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "weather"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "weather"
-                anchors.fill: parent; anchors.margins: card.pad
-                // the condition, large and quiet, behind everything: Material's tonal illustration
+                anchors.fill: parent
+                // Quiet coastal horizon swell along the foot of the weather card
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * (card.cls === "l" ? 0.24 : 0.42)
+                    color1: card.swell1; color2: card.swell2; level: 0.46; amp: 5 * card.u; phase: 0.9
+                }
+                // Oversized tonal weather glyph watermark on small card
                 Symbol {
                     visible: card.cls === "s"
-                    text: card.wxSymbol(card.wx.wxCond); color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, .13)
-                    font.pixelSize: (card.cls === "s" ? 120 : 150) * card.u
-                    anchors.right: parent.right; anchors.rightMargin: -card.pad * 1.6
-                    anchors.top: parent.top; anchors.topMargin: -card.pad * 1.2
+                    text: card.wxSymbol(card.wx.wxCond)
+                    color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.16)
+                    font.pixelSize: 108 * card.u
+                    anchors.right: parent.right; anchors.rightMargin: -16 * card.u
+                    anchors.top: parent.top; anchors.topMargin: -10 * card.u
                 }
                 ColumnLayout {
-                    anchors.fill: parent; spacing: 0
+                    anchors.fill: parent; anchors.margins: card.pad; spacing: 0
                     RowLayout {
-                        Layout.fillWidth: true; Layout.fillHeight: card.cls !== "l"; spacing: 12 * card.u
-                        Layout.preferredHeight: card.cls === "l" ? 150 * card.u : -1
-                        // today: where, how warm, what it is like
+                        Layout.fillWidth: true; Layout.fillHeight: card.cls !== "l"; spacing: 10 * card.u
+                        Layout.preferredHeight: card.cls === "l" ? 190 * card.u : -1
+                        // Current weather hero column
                         ColumnLayout {
-                            Layout.fillHeight: true; Layout.preferredWidth: card.cls === "s" ? -1 : 128 * card.u
-                            Layout.maximumWidth: card.cls === "s" ? -1 : 128 * card.u
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: card.cls === "s" ? -1 : 126 * card.u
+                            Layout.maximumWidth: card.cls === "s" ? -1 : 126 * card.u
                             Layout.fillWidth: card.cls === "s"
-                            spacing: 0
-                            Header { icon: "location_on"; text: card.wx.wxLoc || "weather" }
+                            spacing: 2 * card.u
+                            Header {
+                                icon: "location_on"; text: card.wx.wxLoc || "Weather"
+                                pillColor: card.podFill
+                            }
                             Item { Layout.fillHeight: true }
-                            Label { text: card.wx.wxTemp || "—"; font.pixelSize: 40 * card.u; font.weight: Font.DemiBold; color: card.ink }
+                            Label {
+                                text: card.wx.wxTemp || "—"
+                                font.pixelSize: (card.cls === "s" ? 44 : 40) * card.u
+                                font.weight: Font.Bold; font.letterSpacing: -1.4 * card.u
+                                color: card.ink; font.features: { "tnum": 1 }
+                            }
                             RowLayout {
                                 spacing: 4 * card.u
-                                Symbol { text: card.wxSymbol(card.wx.wxCond); font.pixelSize: 15 * card.u }
-                                Label { Layout.fillWidth: true; text: card.wx.wxCond || "unavailable"; font.pixelSize: 12 * card.u; color: card.ink }
+                                Symbol { text: card.wxSymbol(card.wx.wxCond); font.pixelSize: 15 * card.u; color: card.accent }
+                                Label { Layout.fillWidth: true; text: card.wx.wxCond || "Unavailable"; font.pixelSize: 11.5 * card.u; font.weight: Font.Medium; color: card.ink }
                             }
-                            Label { visible: !!card.today; text: card.today ? ("H:" + card.today.hi + "  L:" + card.today.lo) : ""
-                                color: card.secondary; font.pixelSize: 11 * card.u; font.features: { "tnum": 1 } }
+                            // H / L pill badge
+                            Rectangle {
+                                visible: !!card.today
+                                Layout.topMargin: 2 * card.u
+                                implicitWidth: hlRow.implicitWidth + 12 * card.u; implicitHeight: 19 * card.u; radius: height / 2
+                                color: card.podFill
+                                Row {
+                                    id: hlRow; anchors.centerIn: parent; spacing: 6 * card.u
+                                    Label { text: card.today ? ("↑ " + card.today.hi) : ""; color: card.accent; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+                                    Label { text: card.today ? ("↓ " + card.today.lo) : ""; color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.Medium; font.features: { "tnum": 1 } }
+                                }
+                            }
                         }
-                        // the next days, as columns
+                        // 3-day Pixel-style vertical stadium forecast pods
                         RowLayout {
                             visible: card.cls !== "s" && card.forecast.length > 0
-                            Layout.fillWidth: true; Layout.fillHeight: true; spacing: 6 * card.u
+                            Layout.fillWidth: true; Layout.fillHeight: true; spacing: 7 * card.u
                             Repeater {
                                 model: !parent.visible ? 0 : card.forecast
                                 delegate: Rectangle {
@@ -387,42 +688,91 @@ Rectangle {
                                     required property int index
                                     Layout.fillWidth: true; Layout.fillHeight: true
                                     Layout.minimumWidth: 0; Layout.preferredWidth: 1
-                                    radius: 14 * card.u
-                                    color: index === 0 ? card.accent : card.tile
+                                    radius: 20 * card.u
+                                    color: index === 0 ? card.accent : card.podFill
                                     Column {
                                         anchors.centerIn: parent; spacing: 5 * card.u
-                                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: index === 0 ? "Today" : modelData.day
-                                            color: index === 0 ? card.accentInk : card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold }
-                                        Symbol { anchors.horizontalCenter: parent.horizontalCenter; text: card.wxSymbol(modelData.cond)
-                                            color: index === 0 ? card.accentInk : card.accent; font.pixelSize: 24 * card.u }
-                                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.hi
-                                            color: index === 0 ? card.accentInk : card.ink; font.pixelSize: 13 * card.u; font.weight: Font.DemiBold }
-                                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.lo
-                                            color: index === 0 ? Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, .7) : card.secondary; font.pixelSize: 11 * card.u }
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: index === 0 ? "Today" : modelData.day
+                                            color: index === 0 ? card.accentInk : card.secondary
+                                            font.pixelSize: 10 * card.u; font.weight: Font.DemiBold
+                                        }
+                                        Rectangle {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: 34 * card.u; height: width; radius: width / 2
+                                            color: index === 0
+                                                ? Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, 0.16)
+                                                : card.pillBg
+                                            Symbol {
+                                                anchors.centerIn: parent
+                                                text: card.wxSymbol(modelData.cond)
+                                                color: index === 0 ? card.accentInk : card.accent
+                                                font.pixelSize: 20 * card.u
+                                            }
+                                        }
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: modelData.hi
+                                            color: index === 0 ? card.accentInk : card.ink
+                                            font.pixelSize: 13.5 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                                        }
+                                        // Mini tonal range pill bar
+                                        Rectangle {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: 22 * card.u; height: 3 * card.u; radius: height / 2
+                                            color: index === 0
+                                                ? Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, 0.35)
+                                                : Qt.rgba(card.seaTone.r, card.seaTone.g, card.seaTone.b, 0.45)
+                                        }
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: modelData.lo
+                                            color: index === 0 ? Qt.rgba(card.accentInk.r, card.accentInk.g, card.accentInk.b, 0.78) : card.secondary
+                                            font.pixelSize: 11 * card.u; font.features: { "tnum": 1 }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    // large: the numbers that decide what to wear
+                    // Large: 3 sculpted Material You atmospheric metric pods with visual micro-bars
                     GridLayout {
                         visible: card.cls === "l"
                         Layout.fillWidth: true; Layout.fillHeight: true; Layout.topMargin: 12 * card.u
-                        columns: 3; columnSpacing: 6 * card.u; rowSpacing: 6 * card.u
+                        columns: 3; columnSpacing: 8 * card.u; rowSpacing: 8 * card.u
                         Repeater {
-                            model: !parent.visible ? 0 : [{ i: "thermostat", l: "Feels like", v: card.wx.wxFeels }, { i: "humidity_percentage", l: "Humidity", v: card.wx.wxHumid },
-                                    { i: "air", l: "Wind", v: card.wx.wxWind }]
+                            model: !parent.visible ? 0 : [
+                                { i: "thermostat", l: "Feels like", v: card.wx.wxFeels,
+                                  f: Math.max(0.12, Math.min(1, (parseFloat(card.wx.wxFeels) || 22) / 42)), c: card.accent },
+                                { i: "humidity_percentage", l: "Humidity", v: card.wx.wxHumid,
+                                  f: Math.max(0.08, Math.min(1, (parseFloat(card.wx.wxHumid) || 50) / 100)), c: card.seaTone },
+                                { i: "air", l: "Wind", v: card.wx.wxWind,
+                                  f: Math.max(0.10, Math.min(1, (parseFloat(card.wx.wxWind) || 8) / 45)), c: card.accent }
+                            ]
                             delegate: Rectangle {
                                 required property var modelData
                                 Layout.fillWidth: true; Layout.fillHeight: true
                                 Layout.minimumWidth: 0; Layout.preferredWidth: 1
-                                radius: 14 * card.u; color: card.tile
-                                Column {
-                                    anchors.left: parent.left; anchors.leftMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 3 * card.u
-                                    Symbol { text: modelData.i; font.pixelSize: 18 * card.u }
-                                    Label { text: modelData.v || "—"; font.pixelSize: 15 * card.u; font.weight: Font.DemiBold }
-                                    Label { text: modelData.l; color: card.secondary; font.pixelSize: 10 * card.u }
+                                radius: 18 * card.u; color: card.podFill
+                                ColumnLayout {
+                                    anchors.fill: parent; anchors.margins: 11 * card.u; spacing: 4 * card.u
+                                    Rectangle {
+                                        implicitWidth: 30 * card.u; implicitHeight: 30 * card.u; radius: 11 * card.u
+                                        color: card.pillBg
+                                        Symbol { anchors.centerIn: parent; text: modelData.i; font.pixelSize: 17 * card.u; color: modelData.c }
+                                    }
+                                    Item { Layout.fillHeight: true }
+                                    Label { Layout.fillWidth: true; text: modelData.v || "—"; font.pixelSize: 18 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 } }
+                                    Label { Layout.fillWidth: true; text: modelData.l; color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.Medium }
+                                    Rectangle {
+                                        Layout.fillWidth: true; Layout.topMargin: 4 * card.u
+                                        implicitHeight: 5 * card.u; radius: implicitHeight / 2; color: card.trackColor
+                                        Rectangle {
+                                            width: parent.width * modelData.f; height: parent.height; radius: parent.radius
+                                            color: modelData.c
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -433,40 +783,55 @@ Rectangle {
     }
 
     // =====================================================================================
-    // SYSTEM
+    // SYSTEM — Material You Expressive Telemetry Pods
     // =====================================================================================
     readonly property var gauges: {
         var r = card.readings || {}, out = [{ l: "CPU", v: card.pct(r.cpu), i: "memory" }, { l: "RAM", v: card.pct(r.memPct), i: "memory_alt" }];
         if (r.gpuName || r.gpu !== undefined) out.push({ l: "GPU", v: card.pct(r.gpu), i: "developer_board" });
         return out;
     }
-    // A Material 3 gauge: a thick tonal track, the value in the accent with rounded ends,
-    // turning amber then red as it fills.
     component Gauge: Item {
         id: g
         property real amount: 0
-        property real thickness: 8
-        // what is drawn: eases toward amount so a new reading sweeps rather than jumps
+        property real thickness: 9
+        property color well: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.06)
         property real shown: amount
         Behavior on shown { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
-        property color tone: amount >= 85 ? "#e5534b" : amount >= 65 ? "#d9a440" : card.accent
+        property color tone: amount >= 85 ? card.crit : amount >= 65 ? card.warn : card.accent
         readonly property real r: Math.max(0, width / 2 - thickness / 2 - 1)
+        readonly property real endAngleRad: (135 + 270 * Math.max(0, Math.min(100, shown)) / 100) * Math.PI / 180
+        Rectangle {
+            visible: g.r > g.thickness && g.well.a > 0.001
+            anchors.centerIn: parent
+            width: Math.max(0, (g.r - g.thickness * 0.72) * 2); height: width; radius: width / 2
+            color: g.well
+        }
         Shape {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
-            visible: g.r > 0
+            visible: g.visible && g.r > 0
             ShapePath {
-                strokeColor: card.container; strokeWidth: g.thickness; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                strokeColor: card.trackColor; strokeWidth: g.thickness; fillColor: "transparent"; capStyle: ShapePath.RoundCap
                 PathAngleArc { centerX: g.width / 2; centerY: g.height / 2; radiusX: g.r; radiusY: g.r; startAngle: 135; sweepAngle: 270 }
             }
             ShapePath {
                 strokeColor: g.shown > 0.5 ? g.tone : "transparent"; strokeWidth: g.thickness; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                PathAngleArc { centerX: g.width / 2; centerY: g.height / 2; radiusX: g.r; radiusY: g.r; startAngle: 135
-                    sweepAngle: 270 * Math.max(0, Math.min(100, g.shown)) / 100 }
+                PathAngleArc {
+                    centerX: g.width / 2; centerY: g.height / 2; radiusX: g.r; radiusY: g.r; startAngle: 135
+                    sweepAngle: 270 * Math.max(0, Math.min(100, g.shown)) / 100
+                }
             }
         }
+        // Subtle end-cap highlight dot (plain Rectangle — saves a CurveRenderer path per gauge)
+        Rectangle {
+            visible: g.visible && g.r > 0 && g.shown > 2
+            readonly property real d: Math.max(2.4, g.thickness * 0.44)
+            width: d; height: d; radius: d / 2
+            x: g.width / 2 + Math.cos(g.endAngleRad) * g.r - d / 2
+            y: g.height / 2 + Math.sin(g.endAngleRad) * g.r - d / 2
+            color: card.accentInk
+        }
     }
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "system"
@@ -474,69 +839,158 @@ Rectangle {
             Item {
                 visible: card.kind === "system"
                 anchors.fill: parent; anchors.margins: card.pad
-                Header { id: sysHead; icon: "monitor_heart"; text: "System" }
-                // small: the processor as one big gauge, memory beside it as a figure
+                RowLayout {
+                    id: sysHead
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    Header { icon: "monitor_heart"; text: "System" }
+                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        visible: card.cls !== "s" && !!(card.readings && card.readings.cpuTemp)
+                        implicitWidth: tempLbl.implicitWidth + 12 * card.u; implicitHeight: 20 * card.u; radius: height / 2
+                        color: card.wellFill
+                        Label {
+                            id: tempLbl; anchors.centerIn: parent
+                            text: (card.readings && card.readings.cpuTemp) ? (Math.round(card.readings.cpuTemp) + "°C") : ""
+                            color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                        }
+                    }
+                }
+                // small: hero CPU gauge + RAM pill footer with inline meter
                 Item {
                     visible: card.cls === "s"
-                    anchors.fill: parent; anchors.topMargin: sysHead.height + 6 * card.u
-                    Gauge { id: bigGauge; anchors.centerIn: parent; anchors.verticalCenterOffset: -6 * card.u
-                        width: Math.min(parent.width, parent.height) * .92; height: width; thickness: 11 * card.u; amount: card.gauges[0].v
-                        Column { anchors.centerIn: parent; spacing: 0
-                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(bigGauge.shown) + "%"; font.pixelSize: 26 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: "CPU"; color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold }
-                        } }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
-                        text: "RAM " + Math.round(card.gauges[1].v) + "%"; color: card.secondary; font.pixelSize: 11 * card.u; font.features: { "tnum": 1 } }
+                    anchors.fill: parent; anchors.topMargin: sysHead.height + 4 * card.u
+                    Gauge {
+                        id: bigGauge; anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top; anchors.topMargin: 0
+                        width: Math.min(parent.width * 0.78, parent.height - 26 * card.u); height: width
+                        thickness: 10 * card.u; amount: card.gauges[0].v
+                        Column {
+                            anchors.centerIn: parent; spacing: -1 * card.u
+                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(bigGauge.shown) + "%"; font.pixelSize: 23 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 } }
+                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: "CPU"; color: card.secondary; font.pixelSize: 9.5 * card.u; font.weight: Font.DemiBold }
+                        }
+                    }
+                    Rectangle {
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        height: 22 * card.u; radius: height / 2; color: card.wellFill
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 9 * card.u; anchors.rightMargin: 9 * card.u; spacing: 6 * card.u
+                            Label { text: "RAM"; color: card.secondary; font.pixelSize: 9.5 * card.u; font.weight: Font.DemiBold }
+                            Rectangle {
+                                Layout.fillWidth: true; height: 4.5 * card.u; radius: height / 2; color: card.trackColor
+                                Rectangle {
+                                    width: parent.width * Math.max(0.04, card.gauges[1].v / 100); height: parent.height; radius: parent.radius
+                                    color: card.gauges[1].v >= 85 ? card.crit : card.gauges[1].v >= 65 ? card.warn : card.seaTone
+                                }
+                            }
+                            Label { text: Math.round(card.gauges[1].v) + "%"; font.pixelSize: 10 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 } }
+                        }
+                    }
                 }
-                // medium and large: every gauge, and for large the details under them
+                // medium and large: tonal gauge pods + 2x2 Material You detail grid on large
                 ColumnLayout {
                     visible: card.cls !== "s"
-                    anchors.fill: parent; anchors.topMargin: sysHead.height + 8 * card.u
+                    anchors.fill: parent; anchors.topMargin: sysHead.height + 10 * card.u
                     spacing: 10 * card.u
                     RowLayout {
-                        Layout.fillWidth: true; Layout.preferredHeight: card.cls === "l" ? 130 * card.u : -1; Layout.fillHeight: card.cls !== "l"
+                        Layout.fillWidth: true; Layout.preferredHeight: card.cls === "l" ? 132 * card.u : -1; Layout.fillHeight: card.cls !== "l"
                         spacing: 8 * card.u
                         Repeater {
-                            // a count, not the array: gauges is rebuilt on every reading, and an array model
-                            // would recreate each canvas (blank for a frame) instead of updating it
                             model: !parent.visible ? 0 : card.gauges.length
-                            delegate: Item {
+                            delegate: Rectangle {
                                 required property int index
-                                readonly property var reading: card.gauges[index] || { v: 0, l: "" }
+                                readonly property var reading: card.gauges[index] || { v: 0, l: "", i: "" }
                                 Layout.fillWidth: true; Layout.fillHeight: true
-                                Gauge { id: gg; anchors.centerIn: parent; width: Math.min(parent.width, parent.height); height: width
-                                    thickness: 9 * card.u; amount: reading.v
-                                    Column { anchors.centerIn: parent; spacing: 0
-                                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(gg.shown) + "%"
-                                            font.pixelSize: 19 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: reading.l; color: card.secondary
-                                            font.pixelSize: 9 * card.u; font.weight: Font.DemiBold }
-                                    } }
+                                radius: 18 * card.u; color: card.wellFill
+                                Gauge {
+                                    id: gg; anchors.centerIn: parent
+                                    width: Math.min(parent.width - 14 * card.u, parent.height - 12 * card.u); height: width
+                                    thickness: 8.5 * card.u; amount: reading.v
+                                    well: card.podFill
+                                    Column {
+                                        anchors.centerIn: parent; spacing: -1 * card.u
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: Math.round(gg.shown) + "%"
+                                            font.pixelSize: 18 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                                        }
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            text: reading.l; color: card.secondary
+                                            font.pixelSize: 9.5 * card.u; font.weight: Font.DemiBold
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    Repeater {
-                        model: !parent.visible ? 0 : card.cls === "l" ? card.details : []
-                        delegate: RowLayout {
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 8 * card.u
-                            Rectangle { implicitWidth: 28 * card.u; implicitHeight: 28 * card.u; radius: 9 * card.u; color: card.container
-                                Symbol { anchors.centerIn: parent; text: modelData.i; font.pixelSize: 16 * card.u } }
-                            Label { text: modelData.l; color: card.secondary; font.pixelSize: 12 * card.u; Layout.fillWidth: true }
-                            Label { text: modelData.v; font.pixelSize: 13 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+                    // Large: 2x2 Material You metric bento cards with live meters
+                    GridLayout {
+                        visible: card.cls === "l" && card.details.length > 0
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        columns: 2; columnSpacing: 8 * card.u; rowSpacing: 8 * card.u
+                        Repeater {
+                            model: !parent.visible ? 0 : card.cls === "l" ? card.details : []
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                                radius: 16 * card.u; color: card.wellFill
+                                ColumnLayout {
+                                    anchors.fill: parent; anchors.margins: 11 * card.u; spacing: 4 * card.u
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6 * card.u
+                                        Rectangle {
+                                            implicitWidth: 24 * card.u; implicitHeight: 24 * card.u; radius: 9 * card.u
+                                            color: card.pillBg
+                                            Symbol { anchors.centerIn: parent; text: modelData.i; font.pixelSize: 14 * card.u; color: modelData.c || card.accent }
+                                        }
+                                        Label { text: modelData.l; color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.Medium; Layout.fillWidth: true }
+                                    }
+                                    Item { Layout.fillHeight: true }
+                                    Label {
+                                        Layout.fillWidth: true; text: modelData.v
+                                        font.pixelSize: 17 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true; implicitHeight: 5 * card.u; radius: implicitHeight / 2
+                                        color: card.trackColor
+                                        Rectangle {
+                                            width: parent.width * Math.max(0.06, Math.min(1, modelData.f || 0.2))
+                                            height: parent.height; radius: parent.radius
+                                            color: modelData.c || card.accent
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    Item { visible: card.cls === "l"; Layout.fillHeight: true }
                 }
             }
         }
     }
     readonly property var details: {
         var r = card.readings || {}, out = [];
-        if (r.memUsed) out.push({ i: "memory_alt", l: "Memory", v: Number(r.memUsed).toFixed(1) + (r.memTotal ? " / " + Math.round(r.memTotal) : "") + " GB" });
-        if (r.cpuTemp) out.push({ i: "device_thermostat", l: "Processor", v: Math.round(r.cpuTemp) + "°" });
-        if (r.gpuTemp) out.push({ i: "thermostat", l: "Graphics", v: Math.round(r.gpuTemp) + "°" });
-        if (r.netRx !== undefined) out.push({ i: "download", l: "Network", v: card.rate(r.netRx) + "/s" });
+        if (r.memUsed) {
+            var mf = r.memTotal ? (Number(r.memUsed) / Math.max(1, Number(r.memTotal))) : ((Number(r.memPct) || 0) / 100);
+            out.push({ i: "memory_alt", l: "Memory", v: Number(r.memUsed).toFixed(1) + (r.memTotal ? " / " + Math.round(r.memTotal) : "") + " GB",
+                       f: mf, c: mf >= 0.85 ? card.crit : mf >= 0.65 ? card.warn : card.accent });
+        }
+        if (r.cpuTemp) {
+            var ct = Number(r.cpuTemp) || 0;
+            out.push({ i: "device_thermostat", l: "Processor", v: Math.round(ct) + "°C",
+                       f: ct / 100, c: ct >= 82 ? card.crit : ct >= 68 ? card.warn : card.accent });
+        }
+        if (r.gpuTemp) {
+            var gt = Number(r.gpuTemp) || 0;
+            out.push({ i: "thermostat", l: "Graphics", v: Math.round(gt) + "°C",
+                       f: gt / 100, c: gt >= 82 ? card.crit : gt >= 68 ? card.warn : card.seaTone });
+        }
+        if (r.netRx !== undefined) {
+            var nr = Number(r.netRx) || 0;
+            var nf = nr <= 0 ? 0.06 : Math.min(1, Math.log(nr + 1024) / Math.log(50 * 1048576));
+            out.push({ i: "download", l: "Network", v: card.rate(nr) + "/s", f: nf, c: card.seaTone });
+        }
         return out;
     }
     function rate(bytes) {
@@ -547,157 +1001,283 @@ Rectangle {
     }
 
     // =====================================================================================
-    // MEDIA
+    // MEDIA — Android Material You Media Player × Sea-Shell Squiggly Wave
     // =====================================================================================
     readonly property string artUrl: card.player ? (card.player.trackArtUrl || "") : ""
     readonly property string title: card.player ? (card.player.trackTitle || "Unknown track") : "Nothing playing"
     readonly property string artist: card.player ? (card.player.trackArtist || card.player.trackAlbum || "") : "Press play in any app"
-    component Art: Rectangle {
-        radius: 14 * card.u; color: card.container; clip: true
-        Image { id: art; anchors.fill: parent; source: parent.visible && card.active ? card.artUrl : ""; fillMode: Image.PreserveAspectCrop
-            asynchronous: true; sourceSize.width: 384; sourceSize.height: 384; visible: status === Image.Ready }
-        Symbol { anchors.centerIn: parent; visible: art.status !== Image.Ready; text: "music_note"; font.pixelSize: parent.width * .4 }
+    readonly property real playFrac: (card.player && card.player.length > 0) ? Math.max(0, Math.min(1, card.playPosition / card.player.length)) : 0
+
+    component Art: ClippingRectangle {
+        radius: 18 * card.u; color: card.primaryContainer
+        Image {
+            id: art; anchors.fill: parent
+            source: parent.visible && card.active ? card.artUrl : ""
+            fillMode: Image.PreserveAspectCrop; asynchronous: true
+            sourceSize.width: 384; sourceSize.height: 384
+            visible: status === Image.Ready
+        }
+        // Coastal fallback wave inside empty album cover
+        TideWave {
+            visible: art.status !== Image.Ready
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            bottomRadius: 18 * card.u
+            height: parent.height * 0.45
+            color1: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.22)
+            color2: Qt.rgba(card.seaTone.r, card.seaTone.g, card.seaTone.b, 0.16)
+            level: 0.48; amp: 4 * card.u; phase: 0.7
+        }
+        Symbol {
+            anchors.centerIn: parent; visible: art.status !== Image.Ready
+            text: "music_note"; font.pixelSize: parent.width * .38
+            color: card.accent
+        }
     }
-    // the sound, as the bar draws it: one source, so they never disagree
     component Bars: Row {
         id: bars
         property int count: 24
-        spacing: 2 * card.u
+        property color barColor: card.accent
+        property color barColor2: card.seaTone
+        spacing: 2.5 * card.u
         Repeater {
             model: !parent.visible ? 0 : bars.count
             delegate: Rectangle {
                 required property int index
                 readonly property real v: card.active && card.playing && !card.reducedMotion && card.viz.length
                     ? Math.max(0, Math.min(1, Number(card.viz[Math.floor(index * card.viz.length / bars.count)]) / 100)) : 0
-                width: (bars.width - (bars.count - 1) * bars.spacing) / bars.count
-                height: Math.max(2 * card.u, v * bars.height)
+                width: Math.max(1.5, (bars.width - (bars.count - 1) * bars.spacing) / bars.count)
+                height: Math.max(2.5 * card.u, v * bars.height)
                 anchors.bottom: parent.bottom
-                radius: width / 2; color: card.accent; opacity: .35 + .65 * v
+                radius: width / 2
+                color: index % 3 === 0 ? bars.barColor2 : bars.barColor
+                opacity: 0.38 + 0.62 * v
                 Behavior on height { NumberAnimation { duration: card.reducedMotion ? 0 : 90 } }
             }
         }
     }
     component Transport: RowLayout {
         property real k: 1
-        spacing: 10 * k
+        spacing: 8 * k
         Repeater {
-            model: !parent.visible ? 0 : [{ s: "skip_previous", a: "previous" }, { s: card.playing ? "pause" : "play_arrow", a: "play" }, { s: "skip_next", a: "next" }]
+            model: !parent.visible ? 0 : [
+                { s: "skip_previous", a: "previous" },
+                { s: card.playing ? "pause" : "play_arrow", a: "play" },
+                { s: "skip_next", a: "next" }
+            ]
             delegate: Rectangle {
+                id: tBtn
                 required property var modelData
                 readonly property bool primary: modelData.a === "play"
                 readonly property bool allowed: !!card.player && (primary ? card.player.canTogglePlaying !== false
                     : modelData.a === "next" ? !!card.player.canGoNext : !!card.player.canGoPrevious)
                 objectName: "media-" + modelData.a
-                implicitWidth: (primary ? 56 : 38) * parent.k; implicitHeight: (primary ? 44 : 38) * parent.k
-                // Material 3's expressive play button: round at rest, a squircle while playing
+                implicitWidth: (primary ? 54 : 36) * parent.k
+                implicitHeight: (primary ? 42 : 36) * parent.k
+                // Material 3 Expressive play button: circle at rest, squircle while playing
                 radius: primary && card.playing ? 14 * parent.k : height / 2
-                color: primary ? card.accent : card.container; opacity: allowed ? 1 : .4
-                Behavior on radius { NumberAnimation { duration: card.reducedMotion ? 0 : 180; easing.type: Easing.OutBack } }
-                Symbol { anchors.centerIn: parent; text: modelData.s; color: primary ? card.accentInk : card.accent; font.pixelSize: (primary ? 28 : 22) * parent.parent.k }
-                MouseArea { anchors.fill: parent; enabled: parent.allowed; cursorShape: Qt.PointingHandCursor; onClicked: card.transport(modelData.a) }
+                color: primary ? card.accent : card.primaryContainer
+                opacity: allowed ? 1 : 0.38
+                scale: tMa.pressed ? 0.93 : 1
+                Behavior on radius { NumberAnimation { duration: card.reducedMotion ? 0 : 200; easing.type: Easing.OutBack } }
+                Behavior on scale { NumberAnimation { duration: card.reducedMotion ? 0 : 100; easing.type: Easing.OutCubic } }
+                Symbol {
+                    anchors.centerIn: parent; text: modelData.s
+                    color: primary ? card.accentInk : card.containerInk
+                    font.pixelSize: (primary ? 26 : 20) * parent.parent.k
+                }
+                MouseArea {
+                    id: tMa; anchors.fill: parent; enabled: parent.allowed
+                    cursorShape: Qt.PointingHandCursor; onClicked: card.transport(modelData.a)
+                }
             }
         }
     }
-    component Seek: Item {
-        implicitHeight: 14 * card.u
+    component Seek: WaveBar {
+        implicitHeight: 16 * card.u
         visible: !!card.player && card.player.length > 0
-        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: parent.width; height: 5 * card.u; radius: height / 2; color: card.container
-            Rectangle { height: parent.height; radius: height / 2; color: card.accent
-                width: parent.width * Math.max(0, Math.min(1, card.player && card.player.length > 0 ? card.playPosition / card.player.length : 0)) } }
-        MouseArea { anchors.fill: parent; enabled: !!card.player && !!card.player.canSeek; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onPressed: e => card.seek(e.x / width); onPositionChanged: e => { if (pressed) card.seek(e.x / width) } }
+        value: card.playFrac
+        playing: card.playing
+        active: card.active
+        interactive: !!card.player && !!card.player.canSeek
+        reducedMotion: card.reducedMotion
+        accent: card.accent
+        track: card.trackColor
+        thickness: 3.0 * card.u
+        wavelength: 20 * card.u
+        amplitude: 2.6 * card.u
+        onSeeked: f => card.seek(f)
     }
 
-    // the bar's drop-down: the transport alone
+    // Bar drop-down transport alone
     Transport { visible: card.controlsOnly; anchors.centerIn: parent; k: 1 }
 
-    // small: the cover, and what it is, and one button
-    // Instantiate only the selected kind/size; keep it resident while hidden.
+    // small media: rounded art + morphing squircle play button + track + bottom progress
     Loader {
         anchors.fill: parent
         active: card.kind === "media" && !card.controlsOnly && card.cls === "s"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "media" && !card.controlsOnly && card.cls === "s"
-                anchors.fill: parent; anchors.margins: card.pad * .8
-                Art { id: sArt; width: parent.width * .58; height: width }
-                Rectangle {
-                    anchors.right: parent.right; anchors.top: parent.top
-                    width: 40 * card.u; height: width; radius: card.playing ? 13 * card.u : width / 2; color: card.accent
-                    Behavior on radius { NumberAnimation { duration: card.reducedMotion ? 0 : 180; easing.type: Easing.OutBack } }
-                    Symbol { anchors.centerIn: parent; text: card.playing ? "pause" : "play_arrow"; color: card.accentInk; font.pixelSize: 24 * card.u }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: card.transport("play") }
+                anchors.fill: parent
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.34; color1: card.swell1; color2: card.swell2
+                    level: 0.42; amp: 3.5 * card.u; phase: 1.5
                 }
-                Column {
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 1 * card.u
-                    Label { width: parent.width; text: card.title; font.pixelSize: 13 * card.u; font.weight: Font.DemiBold }
-                    Label { width: parent.width; text: card.artist; color: card.secondary; font.pixelSize: 11 * card.u }
-                }
-            }
-        }
-    }
-    // medium: cover beside the title, the sound under it, the controls under that
-    // Instantiate only the selected kind/size; keep it resident while hidden.
-    Loader {
-        anchors.fill: parent
-        active: card.kind === "media" && !card.controlsOnly && card.cls === "m"
-        sourceComponent: Component {
-            RowLayout {
-                visible: card.kind === "media" && !card.controlsOnly && card.cls === "m"
-                anchors.fill: parent; anchors.margins: card.pad
-                spacing: card.pad
-                Art { Layout.preferredHeight: parent.height; Layout.preferredWidth: parent.height }
-                ColumnLayout {
-                    Layout.fillWidth: true; Layout.fillHeight: true; spacing: 2 * card.u
-                    Header { icon: "graphic_eq"; text: card.player ? (card.player.identity || "Now playing") : "Music" }
-                    Label { Layout.fillWidth: true; Layout.topMargin: 4 * card.u; text: card.title; font.pixelSize: 16 * card.u; font.weight: Font.DemiBold }
-                    Label { Layout.fillWidth: true; text: card.artist; color: card.secondary; font.pixelSize: 12 * card.u }
-                    Item { Layout.fillHeight: true }
-                    Seek { Layout.fillWidth: true }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Label { text: card.timeText(card.playPosition); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
-                        Item { Layout.fillWidth: true }
-                        Transport { k: card.u * .68 }
-                        Item { Layout.fillWidth: true }
-                        Label { text: card.timeText(card.player ? card.player.length : 0); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
+                Item {
+                    anchors.fill: parent; anchors.margins: card.pad * 0.85
+                    Art { id: sArt; width: parent.width * .56; height: width; radius: 16 * card.u }
+                    Rectangle {
+                        id: sPlayBtn
+                        objectName: "media-play"
+                        anchors.right: parent.right; anchors.top: parent.top
+                        width: 44 * card.u; height: width
+                        radius: card.playing ? 15 * card.u : width / 2
+                        color: card.accent
+                        scale: sPlayMa.pressed ? 0.92 : 1
+                        Behavior on radius { NumberAnimation { duration: card.reducedMotion ? 0 : 200; easing.type: Easing.OutBack } }
+                        Behavior on scale { NumberAnimation { duration: card.reducedMotion ? 0 : 100 } }
+                        Symbol {
+                            anchors.centerIn: parent; text: card.playing ? "pause" : "play_arrow"
+                            color: card.accentInk; font.pixelSize: 24 * card.u
+                        }
+                        MouseArea { id: sPlayMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: card.transport("play") }
+                    }
+                    Column {
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        spacing: 2 * card.u
+                        Label { width: parent.width; text: card.title; font.pixelSize: 13 * card.u; font.weight: Font.Bold }
+                        Label { width: parent.width; text: card.artist; color: card.secondary; font.pixelSize: 11 * card.u }
+                        Rectangle {
+                            visible: !!card.player && card.player.length > 0
+                            width: parent.width; height: 3 * card.u; radius: height / 2; color: card.trackColor
+                            Rectangle {
+                                width: parent.width * card.playFrac; height: parent.height; radius: parent.radius
+                                color: card.accent
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    // large: the cover, big, with the sound rising off its edge
-    // Instantiate only the selected kind/size; keep it resident while hidden.
+
+    // medium media: expressive art + pill header + squiggly wave seek + transport
+    Loader {
+        anchors.fill: parent
+        active: card.kind === "media" && !card.controlsOnly && card.cls === "m"
+        sourceComponent: Component {
+            Item {
+                visible: card.kind === "media" && !card.controlsOnly && card.cls === "m"
+                anchors.fill: parent
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.36; color1: card.swell1; color2: card.swell2
+                    level: 0.38; amp: 4 * card.u; phase: 0.4
+                }
+                RowLayout {
+                    anchors.fill: parent; anchors.margins: card.pad; spacing: 13 * card.u
+                    Art {
+                        Layout.preferredHeight: parent.height; Layout.preferredWidth: parent.height
+                        radius: 20 * card.u
+                        // Subtle floating live eq badge on art when playing (zero 60fps desktop repaints)
+                        Rectangle {
+                            visible: card.playing
+                            anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 7 * card.u
+                            width: 24 * card.u; height: 20 * card.u; radius: height / 2
+                            color: Qt.rgba(0, 0, 0, 0.56)
+                            Symbol {
+                                anchors.centerIn: parent; text: "graphic_eq"
+                                color: "#ffffff"; font.pixelSize: 13 * card.u
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; Layout.fillHeight: true; spacing: 2 * card.u
+                        Header { icon: "graphic_eq"; text: card.player ? (card.player.identity || "Now playing") : "Music" }
+                        Label {
+                            Layout.fillWidth: true; Layout.topMargin: 3 * card.u
+                            text: card.title; font.pixelSize: 15.5 * card.u; font.weight: Font.Bold
+                        }
+                        Label { Layout.fillWidth: true; text: card.artist; color: card.secondary; font.pixelSize: 12 * card.u }
+                        Item { Layout.fillHeight: true }
+                        Seek { Layout.fillWidth: true }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: card.timeText(card.playPosition); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
+                            Item { Layout.fillWidth: true }
+                            Transport { k: card.u * .72 }
+                            Item { Layout.fillWidth: true }
+                            Label { text: card.timeText(card.player ? card.player.length : 0); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // large media: stage artwork + coastal visualizer + squiggly wave seek + transport
     Loader {
         anchors.fill: parent
         active: card.kind === "media" && !card.controlsOnly && card.cls === "l"
         sourceComponent: Component {
-            ColumnLayout {
+            Item {
                 visible: card.kind === "media" && !card.controlsOnly && card.cls === "l"
-                anchors.fill: parent; anchors.margins: card.pad
-                spacing: 8 * card.u
-                Header { icon: "graphic_eq"; text: card.player ? (card.player.identity || "Now playing") : "Music" }
-                // Stage face: art dominates; transport stays under it (Now Playing).
-                Art {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: Math.min(parent.width, (card.face === "stage" ? 220 : 170) * card.u)
-                    Layout.preferredHeight: Layout.preferredWidth
+                anchors.fill: parent
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.30; color1: card.swell1; color2: card.swell2
+                    level: 0.42; amp: 5 * card.u; phase: 2.1
                 }
-                Bars { Layout.fillWidth: true; Layout.preferredHeight: (card.face === "stage" ? 22 : 18) * card.u; count: card.face === "stage" ? 40 : 32 }
-                Label { Layout.fillWidth: true; text: card.title; font.pixelSize: (card.face === "stage" ? 20 : 17) * card.u; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter }
-                Label { Layout.fillWidth: true; text: card.artist; color: card.secondary; font.pixelSize: (card.face === "stage" ? 13 : 12) * card.u; horizontalAlignment: Text.AlignHCenter }
-                Seek { Layout.fillWidth: true; visible: card.face !== "stage" ? true : true }
-                Transport { Layout.alignment: Qt.AlignHCenter; k: card.u }
-                Item { Layout.fillHeight: true }
+                ColumnLayout {
+                    id: lMediaCol
+                    anchors.fill: parent; anchors.margins: card.pad
+                    spacing: 6 * card.u
+                    Header { icon: "graphic_eq"; text: card.player ? (card.player.identity || "Now playing") : "Music" }
+                    Art {
+                        Layout.alignment: Qt.AlignHCenter
+                        readonly property real avail: Math.max(44 * card.u, lMediaCol.height - 166 * card.u)
+                        Layout.preferredHeight: Math.min(lMediaCol.width, (card.face === "stage" ? 196 : 158) * card.u, avail)
+                        Layout.preferredWidth: Layout.preferredHeight
+                        radius: 22 * card.u
+                    }
+                    Bars {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: (card.face === "stage" ? 20 : 16) * card.u
+                        count: card.face === "stage" ? 36 : 28
+                    }
+                    Label {
+                        Layout.fillWidth: true; text: card.title
+                        font.pixelSize: (card.face === "stage" ? 19 : 16.5) * card.u
+                        font.weight: Font.Bold; horizontalAlignment: Text.AlignHCenter
+                    }
+                    Label {
+                        Layout.fillWidth: true; text: card.artist; color: card.secondary
+                        font.pixelSize: (card.face === "stage" ? 12.5 : 11.5) * card.u
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 6 * card.u
+                        visible: !!card.player && card.player.length > 0
+                        Label { text: card.timeText(card.playPosition); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
+                        Seek { Layout.fillWidth: true }
+                        Label { text: card.timeText(card.player ? card.player.length : 0); color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 } }
+                    }
+                    Transport { Layout.alignment: Qt.AlignHCenter; k: card.u * 0.94 }
+                }
             }
         }
     }
 
     // =====================================================================================
-    // CALENDAR
+    // CALENDAR — Material You Pixel Calendar with Sculpted Date Pod & Event Pills
     // =====================================================================================
-    // Small: today as a page, the weekday in the accent and the date large, with the next
-    // thing under it. Medium: the page beside what is coming up. Large: the month, then the list.
     readonly property var events: ((card.readings || {}).calEvents || [])
     function dayKey(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") }
     function evWhen(e) {
@@ -715,7 +1295,6 @@ Rectangle {
         for (var k = 1; k <= n; k++) out.push({ d: k, ev: !!busy[card.dayKey(new Date(y, m, k))] });
         return out;
     }
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "calendar"
@@ -723,72 +1302,157 @@ Rectangle {
             Item {
                 visible: card.kind === "calendar"
                 anchors.fill: parent; anchors.margins: card.pad
-                // today, as a page
-                Column {
-                    id: calPage
-                    width: card.cls === "s" ? parent.width : 112 * card.u
-                    spacing: 0
-                    Label { text: Qt.formatDate(card.now, "dddd").toUpperCase(); color: card.accent
-                        font.pixelSize: 11 * card.u; font.weight: Font.DemiBold; font.letterSpacing: 1 * card.u }
-                    Label { text: card.now.getDate(); font.pixelSize: (card.cls === "l" ? 46 : 52) * card.u; font.weight: Font.DemiBold
-                        font.features: { "tnum": 1 }; topPadding: -2 * card.u; bottomPadding: -4 * card.u }
-                    Label { text: Qt.formatDate(card.now, "MMMM"); color: card.secondary; font.pixelSize: 12 * card.u }
-                }
-                // small: the one next thing, at the foot of the page
-                Column {
-                    visible: card.cls === "s"
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    spacing: 1 * card.u
-                    Label { width: parent.width; text: card.events.length ? card.events[0].title : "No events"
-                        font.pixelSize: 12 * card.u; font.weight: Font.DemiBold; color: card.events.length ? card.ink : card.secondary }
-                    Label { visible: card.events.length > 0; width: parent.width; text: card.events.length ? card.evWhen(card.events[0]) : ""
-                        color: card.secondary; font.pixelSize: 10 * card.u }
-                }
-                // large: the month, right of the page
-                Grid {
-                    id: calMonth
-                    visible: card.cls === "l"
-                    anchors.right: parent.right; anchors.top: parent.top
-                    width: parent.width - calPage.width - 14 * card.u
-                    columns: 7; rowSpacing: 1 * card.u; columnSpacing: 0
-                    Repeater {
-                        model: !parent.visible ? 0 : card.cls === "l" ? ["S", "M", "T", "W", "T", "F", "S"].concat(card.monthCells) : []
-                        delegate: Item {
-                            required property var modelData
-                            required property int index
-                            readonly property bool head: index < 7
-                            readonly property bool today: !head && modelData.d === card.now.getDate()
-                            width: parent.width / 7; height: 19 * card.u
-                            Rectangle { anchors.centerIn: parent; width: 18 * card.u; height: width; radius: width / 2
-                                visible: today; color: card.accent }
-                            Label { anchors.centerIn: parent; text: head ? modelData : (modelData.d || "")
-                                color: head ? card.secondary : today ? card.accentInk : card.ink
-                                font.pixelSize: (head ? 9 : 10) * card.u; font.weight: head || today ? Font.DemiBold : Font.Normal }
-                            Rectangle { visible: !head && !!modelData.ev && !today; anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom; width: 3 * card.u; height: width; radius: width / 2; color: card.accent }
+                // Sculpted date pod (full width top in small; tonal left pod in medium & large)
+                Rectangle {
+                    id: calPod
+                    width: card.cls === "s" ? parent.width : 108 * card.u
+                    height: card.cls === "s" ? 84 * card.u : (card.cls === "m" ? parent.height : 138 * card.u)
+                    radius: 18 * card.u
+                    color: card.cls === "s" ? "transparent" : card.accentPodFill
+                    clip: card.fill > 0.05 || card.kind === "photo" || card.kind === "tide"
+                    TideWave {
+                        visible: card.cls !== "s" && card.showSwell
+                        bottomRadius: 18 * card.u
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        height: parent.height * 0.36; color1: card.swell1; color2: card.swell2
+                        level: 0.45; amp: 3.5 * card.u; phase: 0.2
+                    }
+                    Column {
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.verticalCenter: card.cls === "s" ? undefined : parent.verticalCenter
+                        anchors.leftMargin: card.cls === "s" ? 0 : 12 * card.u
+                        anchors.rightMargin: card.cls === "s" ? 0 : 10 * card.u
+                        spacing: 0
+                        Rectangle {
+                            width: calWk.implicitWidth + 12 * card.u; height: 19 * card.u; radius: height / 2
+                            color: card.cls === "s" ? card.pillBg : card.podFill
+                            Label {
+                                id: calWk; anchors.centerIn: parent
+                                text: Qt.formatDate(card.now, "ddd").toUpperCase()
+                                color: card.accent; font.pixelSize: 9.5 * card.u; font.weight: Font.Bold; font.letterSpacing: 0.8 * card.u
+                            }
+                        }
+                        Label {
+                            text: card.now.getDate()
+                            font.pixelSize: (card.cls === "l" ? 42 : 48) * card.u; font.weight: Font.Bold
+                            color: card.cls === "s" ? card.ink : card.containerInk
+                            font.features: { "tnum": 1 }; topPadding: -2 * card.u; bottomPadding: -4 * card.u
+                        }
+                        Label {
+                            text: Qt.formatDate(card.now, "MMMM")
+                            color: card.secondary; font.pixelSize: 11.5 * card.u; font.weight: Font.Medium
                         }
                     }
                 }
-                // medium and large: what is coming up
+                // small: next event inside a nested Material You pill card
+                Rectangle {
+                    visible: card.cls === "s"
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: 48 * card.u; radius: 15 * card.u; color: card.wellFill
+                    Row {
+                        anchors.fill: parent; anchors.margins: 8 * card.u; spacing: 7 * card.u
+                        Rectangle {
+                            width: 3.5 * card.u; height: parent.height; radius: width / 2
+                            color: card.events.length ? card.accent : card.seaTone
+                        }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 11 * card.u; spacing: 1 * card.u
+                            Label {
+                                width: parent.width
+                                text: card.events.length ? card.events[0].title : "Clear schedule"
+                                font.pixelSize: 11.5 * card.u; font.weight: Font.DemiBold
+                                color: card.events.length ? card.ink : card.secondary
+                            }
+                            Label {
+                                width: parent.width
+                                text: card.events.length ? card.evWhen(card.events[0]) : "Nothing upcoming"
+                                color: card.secondary; font.pixelSize: 9.5 * card.u
+                            }
+                        }
+                    }
+                }
+                // large: mini month grid inside a tonal well right of the date pod
+                Rectangle {
+                    id: calMonthBox
+                    visible: card.cls === "l"
+                    anchors.right: parent.right; anchors.top: parent.top
+                    width: parent.width - calPod.width - 10 * card.u
+                    height: Math.max(calPod.height, calMonth.implicitHeight + 12 * card.u)
+                    radius: 18 * card.u; color: card.wellFill
+                    Grid {
+                        id: calMonth
+                        anchors.centerIn: parent
+                        width: parent.width - 12 * card.u
+                        columns: 7; rowSpacing: 1 * card.u; columnSpacing: 0
+                        Repeater {
+                            model: !parent.visible ? 0 : card.cls === "l" ? ["S", "M", "T", "W", "T", "F", "S"].concat(card.monthCells) : []
+                            delegate: Item {
+                                required property var modelData
+                                required property int index
+                                readonly property bool head: index < 7
+                                readonly property bool today: !head && modelData.d === card.now.getDate()
+                                width: parent.width / 7; height: 20 * card.u
+                                Rectangle {
+                                    anchors.centerIn: parent; width: 18.5 * card.u; height: width; radius: 7.5 * card.u
+                                    visible: today; color: card.accent
+                                }
+                                Label {
+                                    anchors.centerIn: parent; text: head ? modelData : (modelData.d || "")
+                                    color: head ? card.accent : today ? card.accentInk : card.ink
+                                    font.pixelSize: (head ? 8.5 : 10) * card.u; font.weight: head || today ? Font.Bold : Font.Normal
+                                    font.features: { "tnum": 1 }
+                                }
+                                Rectangle {
+                                    visible: !head && !!modelData.ev && !today
+                                    anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
+                                    width: 3 * card.u; height: width; radius: width / 2; color: card.seaTone
+                                }
+                            }
+                        }
+                    }
+                }
+                // medium & large: stacked tonal event pill cards
                 Column {
                     visible: card.cls !== "s"
-                    anchors.left: card.cls === "m" ? calPage.right : parent.left; anchors.leftMargin: card.cls === "m" ? 14 * card.u : 0
+                    anchors.left: card.cls === "m" ? calPod.right : parent.left
+                    anchors.leftMargin: card.cls === "m" ? 10 * card.u : 0
                     anchors.right: parent.right
-                    // large: under whichever of the page and the month reaches lower
-                    y: card.cls === "m" ? 2 * card.u : Math.max(calPage.height, calMonth.height) + 18 * card.u
-                    spacing: 7 * card.u
-                    Label { visible: card.events.length === 0; text: "Nothing coming up"; color: card.secondary; font.pixelSize: 12 * card.u }
+                    y: card.cls === "m" ? 0 : Math.max(calPod.height, calMonthBox.height) + 12 * card.u
+                    spacing: card.cls === "l" ? 6.5 * card.u : 5.5 * card.u
+                    Label {
+                        visible: card.cls === "l"
+                        text: card.events.length ? ("Upcoming · " + card.events.length + (card.events.length === 1 ? " event" : " events")) : "Schedule"
+                        color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold
+                    }
+                    Rectangle {
+                        visible: card.events.length === 0
+                        width: parent.width; height: (card.cls === "l" ? 56 : 41) * card.u; radius: 14 * card.u; color: card.wellFill
+                        Row {
+                            anchors.centerIn: parent; spacing: 6 * card.u
+                            Symbol { text: "event_available"; font.pixelSize: 16 * card.u; color: card.secondary; anchors.verticalCenter: parent.verticalCenter }
+                            Label { text: "Nothing coming up"; color: card.secondary; font.pixelSize: 11.5 * card.u; anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
                     Repeater {
-                        model: !parent.visible ? 0 : Math.min(card.events.length, card.cls === "l" ? 5 : 3)
-                        delegate: Row {
+                        model: !parent.visible ? 0 : Math.min(card.events.length, card.cls === "l" ? 4 : 3)
+                        delegate: Rectangle {
                             required property int index
                             readonly property var modelData: card.events[index] || ({})
-                            width: parent.width; spacing: 8 * card.u
-                            Rectangle { width: 3 * card.u; height: 30 * card.u; radius: width / 2; color: card.accent }
-                            Column {
-                                width: parent.width - 11 * card.u; spacing: 1 * card.u
-                                Label { width: parent.width; text: modelData.title || "Event"; font.pixelSize: 12 * card.u; font.weight: Font.DemiBold }
-                                Label { width: parent.width; text: card.evWhen(modelData); color: card.secondary; font.pixelSize: 10 * card.u }
+                            width: parent.width; height: (card.cls === "l" ? 44 : 41) * card.u; radius: 14 * card.u
+                            color: index === 0 ? card.pillBg : card.wellFill
+                            Row {
+                                anchors.fill: parent; anchors.margins: 8 * card.u; spacing: 8 * card.u
+                                Rectangle {
+                                    width: 3.5 * card.u; height: parent.height; radius: width / 2
+                                    color: index === 0 ? card.accent : card.seaTone
+                                }
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 12 * card.u; spacing: 1 * card.u
+                                    Label { width: parent.width; text: modelData.title || "Event"; font.pixelSize: 11.5 * card.u; font.weight: Font.DemiBold }
+                                    Label { width: parent.width; text: card.evWhen(modelData); color: card.secondary; font.pixelSize: 9.5 * card.u }
+                                }
                             }
                         }
                     }
@@ -798,80 +1462,216 @@ Rectangle {
     }
 
     // =====================================================================================
-    // BATTERIES
+    // BATTERIES — Android Pixel Material You Battery Pods
     // =====================================================================================
-    // As macOS's Batteries widget: this computer and every connected Bluetooth device that
-    // reports a level. Small: one ring. Medium: a ring each. Large: a list with time left.
-    // from the shell (readings.batteries / batEta): this file stays plain QtQuick
     readonly property var batItems: ((card.readings || {}).batteries || [])
-    readonly property color batTrack: Qt.rgba(card.secondary.r, card.secondary.g, card.secondary.b, 0.22)
-    function batTone(b) { return b.c ? "#4caf50" : b.p <= 15 ? "#e5484d" : card.accent }
+    readonly property color batTrack: card.trackColor
+    function batTone(b) { return b.c ? card.ok : b.p <= 15 ? card.crit : b.p <= 30 ? card.warn : card.accent }
     function batEta() { return (card.readings || {}).batEta || "" }
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "battery"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "battery"
-                anchors.fill: parent; anchors.margins: card.pad
-                Label { visible: card.batItems.length === 0; anchors.centerIn: parent; text: "No batteries"; color: card.secondary; font.pixelSize: 12 * card.u }
-                // small: the first one, large and alone
-                Column {
-                    visible: card.cls === "s" && card.batItems.length > 0
-                    anchors.centerIn: parent; spacing: 8 * card.u
-                    BatteryRing { anchors.horizontalCenter: parent.horizontalCenter; width: 92 * card.u; height: width; stroke: 8 * card.u; ink: card.ink; track: card.batTrack
-                        value: card.batItems.length ? card.batItems[0].p : 0; icon: card.batItems.length ? card.batItems[0].i : ""
-                        tint: card.batItems.length ? card.batTone(card.batItems[0]) : card.accent }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: card.batItems.length ? Math.round(card.batItems[0].p) + "%" : ""
-                        font.pixelSize: 15 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+                anchors.fill: parent
+                // Subtle tide level swell behind small battery card
+                TideWave {
+                    visible: card.cls === "s" && card.showSwell && card.batItems.length > 0
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.55
+                    level: card.batItems.length ? Math.max(0.18, Math.min(0.85, card.batItems[0].p / 100)) : 0.4
+                    color1: card.batItems.length ? Qt.rgba(card.batTone(card.batItems[0]).r, card.batTone(card.batItems[0]).g, card.batTone(card.batItems[0]).b, 0.11 * card.fill) : card.swell1
+                    color2: card.swell2; amp: 4 * card.u; phase: 0.5
                 }
-                // medium: a ring each, as many as fit
-                Row {
-                    visible: card.cls === "m" && card.batItems.length > 0
-                    anchors.centerIn: parent; spacing: 16 * card.u
-                    Repeater {
-                        // a count, not a slice: batItems is rebuilt on every reading, see the system gauges
-                        model: !parent.visible ? 0 : card.cls === "m" ? Math.min(card.batItems.length, 4) : 0
-                        delegate: Column {
-                            required property int index
-                            readonly property var modelData: card.batItems[index] || { p: 0, i: "", n: "" }
-                            spacing: 8 * card.u
-                            BatteryRing { anchors.horizontalCenter: parent.horizontalCenter; width: 62 * card.u; height: width; stroke: 5 * card.u; ink: card.ink; track: card.batTrack
-                                value: modelData.p; icon: modelData.i; tint: card.batTone(modelData) }
-                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: Math.round(modelData.p) + "%"
-                                font.pixelSize: 13 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+                Item {
+                    anchors.fill: parent; anchors.margins: card.pad
+                    Label { visible: card.batItems.length === 0; anchors.centerIn: parent; text: "No batteries"; color: card.secondary; font.pixelSize: 12 * card.u }
+                    // small: sculptural battery ring + percentage pill
+                    Column {
+                        visible: card.cls === "s" && card.batItems.length > 0
+                        anchors.centerIn: parent; spacing: 10 * card.u
+                        BatteryRing {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 88 * card.u; height: width; stroke: 8.5 * card.u
+                            ink: card.ink; track: card.batTrack; well: card.podFill
+                            value: card.batItems.length ? card.batItems[0].p : 0
+                            icon: card.batItems.length ? card.batItems[0].i : ""
+                            charging: card.batItems.length ? !!card.batItems[0].c : false
+                            tint: card.batItems.length ? card.batTone(card.batItems[0]) : card.accent
                         }
-                    }
-                }
-                // large: a list, with how long this computer has left
-                Column {
-                    visible: card.cls === "l" && card.batItems.length > 0
-                    anchors.fill: parent; spacing: 12 * card.u
-                    Header { icon: "battery_full"; text: "Batteries" }
-                    Label { visible: text !== ""; text: card.batEta(); color: card.secondary; font.pixelSize: 12 * card.u }
-                    Repeater {
-                        // a count, not a slice: batItems is rebuilt on every reading, see the system gauges
-                        model: !parent.visible ? 0 : card.cls === "l" ? Math.min(card.batItems.length, 5) : 0
-                        delegate: Row {
-                            required property int index
-                            readonly property var modelData: card.batItems[index] || { p: 0, i: "", n: "" }
-                            width: parent.width; spacing: 12 * card.u
-                            BatteryRing { width: 40 * card.u; height: width; stroke: 4 * card.u; ink: card.ink; track: card.batTrack; value: modelData.p; icon: modelData.i; tint: card.batTone(modelData) }
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - 52 * card.u; spacing: 5 * card.u
-                                Item {
-                                    width: parent.width; height: 16 * card.u
-                                    Label { anchors.left: parent.left; width: parent.width - 50 * card.u; text: modelData.n; font.pixelSize: 12 * card.u }
-                                    Label { anchors.right: parent.right; text: Math.round(modelData.p) + "%"
-                                        color: card.secondary; font.pixelSize: 12 * card.u; font.features: { "tnum": 1 } }
-                                }
-                                Rectangle { width: parent.width; height: 5 * card.u; radius: height / 2
-                                    color: Qt.rgba(card.secondary.r, card.secondary.g, card.secondary.b, 0.22)
-                                    Rectangle { width: parent.width * Math.max(0.02, modelData.p / 100); height: parent.height; radius: parent.radius; color: card.batTone(modelData) } }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: sBatL.implicitWidth + 18 * card.u; height: 24 * card.u; radius: height / 2
+                            color: card.podFill
+                            Label {
+                                id: sBatL; anchors.centerIn: parent
+                                text: card.batItems.length ? (Math.round(card.batItems[0].p) + "%") : ""
+                                font.pixelSize: 13.5 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
                             }
                         }
+                    }
+                    // medium: Pixel-style vertical tonal device pods
+                    RowLayout {
+                        visible: card.cls === "m" && card.batItems.length > 0
+                        anchors.fill: parent; spacing: 8 * card.u
+                        Repeater {
+                            model: !parent.visible ? 0 : card.cls === "m" ? Math.min(card.batItems.length, 4) : 0
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property var modelData: card.batItems[index] || { p: 0, i: "", n: "", c: false }
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                                radius: 20 * card.u; color: card.wellFill
+                                Column {
+                                    anchors.centerIn: parent; width: parent.width - 10 * card.u; spacing: 6 * card.u
+                                    BatteryRing {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: Math.min(58 * card.u, parent.width - 4 * card.u); height: width
+                                        stroke: 5.5 * card.u; ink: card.ink; track: card.batTrack; well: card.podFill
+                                        value: modelData.p; icon: modelData.i; charging: !!modelData.c
+                                        tint: card.batTone(modelData)
+                                    }
+                                    Label {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: Math.round(modelData.p) + "%"
+                                        font.pixelSize: 14 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                                    }
+                                    Label {
+                                        width: parent.width; horizontalAlignment: Text.AlignHCenter
+                                        text: modelData.n || ""; color: card.secondary; font.pixelSize: 9.5 * card.u
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // large: featured primary battery hero pod + remaining device cards (or power status summary)
+                    ColumnLayout {
+                        visible: card.cls === "l" && card.batItems.length > 0
+                        anchors.fill: parent; spacing: 9 * card.u
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Header { icon: "battery_full"; text: "Batteries" }
+                            Item { Layout.fillWidth: true }
+                            Rectangle {
+                                visible: card.batEta().length > 0
+                                implicitWidth: etaL.implicitWidth + 14 * card.u; implicitHeight: 22 * card.u; radius: height / 2
+                                color: card.wellFill
+                                Label { id: etaL; anchors.centerIn: parent; text: card.batEta(); color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.Medium }
+                            }
+                        }
+                        // Primary device hero card
+                        Rectangle {
+                            readonly property var b0: card.batItems.length ? card.batItems[0] : ({ p: 0, i: "", n: "", c: false })
+                            Layout.fillWidth: true; Layout.preferredHeight: 106 * card.u
+                            radius: 20 * card.u; color: card.accentPodFill; clip: true
+                            TideWave {
+                                visible: card.showSwell
+                                bottomRadius: 20 * card.u
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                height: parent.height * 0.42; color1: card.swell1; color2: card.swell2
+                                level: 0.44; amp: 3.5 * card.u; phase: 0.8
+                            }
+                            RowLayout {
+                                anchors.fill: parent; anchors.margins: 13 * card.u; spacing: 14 * card.u
+                                BatteryRing {
+                                    Layout.preferredWidth: 64 * card.u; Layout.preferredHeight: 64 * card.u
+                                    Layout.alignment: Qt.AlignVCenter
+                                    stroke: 6.5 * card.u; ink: card.ink; track: card.batTrack; well: card.podFill
+                                    value: parent.parent.b0.p; icon: parent.parent.b0.i; charging: !!parent.parent.b0.c
+                                    tint: card.batTone(parent.parent.b0)
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 4 * card.u
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6 * card.u
+                                        Label {
+                                            text: Math.round(parent.parent.parent.parent.b0.p) + "%"
+                                            font.pixelSize: 28 * card.u; font.weight: Font.Bold; color: card.containerInk; font.features: { "tnum": 1 }
+                                        }
+                                        Rectangle {
+                                            implicitWidth: b0St.implicitWidth + 12 * card.u; implicitHeight: 20 * card.u; radius: height / 2
+                                            color: card.podFill
+                                            Label {
+                                                id: b0St; anchors.centerIn: parent
+                                                text: parent.parent.parent.parent.parent.b0.c ? "Charging" : "On battery"
+                                                color: card.batTone(parent.parent.parent.parent.parent.b0)
+                                                font.pixelSize: 9.5 * card.u; font.weight: Font.Bold
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: parent.parent.parent.b0.n || "This computer"
+                                        color: card.secondary; font.pixelSize: 11.5 * card.u; font.weight: Font.Medium
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true; implicitHeight: 8 * card.u; radius: implicitHeight / 2; color: card.batTrack
+                                        Rectangle {
+                                            width: parent.width * Math.max(0.04, parent.parent.parent.parent.b0.p / 100)
+                                            height: parent.height; radius: parent.radius
+                                            color: card.batTone(parent.parent.parent.parent.b0)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Label {
+                            visible: card.batItems.length > 1
+                            text: "Connected devices"
+                            color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold
+                        }
+                        Repeater {
+                            model: !parent.visible ? 0 : card.cls === "l" ? Math.max(0, Math.min(card.batItems.length - 1, 3)) : 0
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property var modelData: card.batItems[index + 1] || { p: 0, i: "", n: "", c: false }
+                                Layout.fillWidth: true; Layout.fillHeight: true; Layout.maximumHeight: 62 * card.u
+                                radius: 16 * card.u; color: card.wellFill
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 10 * card.u; spacing: 11 * card.u
+                                    BatteryRing {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 38 * card.u; height: width; stroke: 4.5 * card.u
+                                        ink: card.ink; track: card.batTrack; well: card.podFill
+                                        value: modelData.p; icon: modelData.i; charging: !!modelData.c
+                                        tint: card.batTone(modelData)
+                                    }
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 49 * card.u; spacing: 6 * card.u
+                                        Item {
+                                            width: parent.width; height: 16 * card.u
+                                            Label { anchors.left: parent.left; width: parent.width - 48 * card.u; text: modelData.n; font.pixelSize: 12.5 * card.u; font.weight: Font.DemiBold }
+                                            Label {
+                                                anchors.right: parent.right; text: Math.round(modelData.p) + "%"
+                                                color: card.batTone(modelData); font.pixelSize: 12.5 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: parent.width; height: 7 * card.u; radius: height / 2; color: card.batTrack
+                                            Rectangle {
+                                                width: parent.width * Math.max(0.04, modelData.p / 100); height: parent.height
+                                                radius: parent.radius; color: card.batTone(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Helpful status summary when only this computer's battery is present
+                        Rectangle {
+                            visible: card.batItems.length === 1
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            radius: 18 * card.u; color: card.wellFill
+                            Column {
+                                anchors.centerIn: parent; spacing: 5 * card.u
+                                Symbol { anchors.horizontalCenter: parent.horizontalCenter; text: "devices_other"; font.pixelSize: 24 * card.u; color: card.secondary }
+                                Label { anchors.horizontalCenter: parent.horizontalCenter; text: "No Bluetooth accessories reporting battery"; color: card.secondary; font.pixelSize: 11 * card.u }
+                            }
+                        }
+                        Item { visible: card.batItems.length > 1 && card.batItems.length < 4; Layout.fillHeight: true }
                     }
                 }
             }
@@ -879,11 +1679,8 @@ Rectangle {
     }
 
     // =====================================================================================
-    // NETWORK
+    // NETWORK — Material You Connectivity Card × Live Tide Trace
     // =====================================================================================
-    // Small: the Wi-Fi glyph at its strength, the network, and the two rates. Medium: the
-    // same beside a minute of traffic. Large: adds each interface. History is kept here, from
-    // the readings the shell already takes every two seconds, only while the widget is seen.
     readonly property var rd: card.readings || ({})
     property var netHist: []
     Timer {
@@ -901,7 +1698,6 @@ Rectangle {
         : (card.rd.netIf || []).length ? "Wired" : "Offline"
     readonly property string netGlyph: !card.rd.wifiOn ? ((card.rd.netIf || []).length ? "lan" : "wifi_off")
         : (card.rd.wifiSig || 0) >= 67 ? "wifi" : (card.rd.wifiSig || 0) >= 34 ? "wifi_2_bar" : "wifi_1_bar"
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "network"
@@ -909,92 +1705,127 @@ Rectangle {
             Item {
                 visible: card.kind === "network"
                 anchors.fill: parent; anchors.margins: card.pad
-                // the network and its glyph: the whole small widget, the left of the medium one
                 Column {
                     id: netId
-                    width: card.cls === "s" ? parent.width : 128 * card.u
-                    spacing: 4 * card.u
-                    Rectangle {
-                        width: 38 * card.u; height: width; radius: width / 2
-                        color: card.netUp ? card.accent : Qt.rgba(card.secondary.r, card.secondary.g, card.secondary.b, 0.18)
-                        Symbol { anchors.centerIn: parent; text: card.netGlyph; font.pixelSize: 21 * card.u
-                            color: card.netUp ? card.accentInk : card.secondary }
-                    }
-                    Item { width: 1; height: 4 * card.u }
-                    Label { width: parent.width; text: card.netName; font.pixelSize: 15 * card.u; font.weight: Font.DemiBold }
-                    Label { width: parent.width; color: card.secondary; font.pixelSize: 11 * card.u
-                        text: card.rd.wifiOn ? "Signal " + (card.rd.wifiSig || 0) + "%" : card.netUp ? "Connected" : "Not connected" }
-                }
-                Column {
-                    visible: card.cls === "s"
-                    anchors.left: parent.left; anchors.bottom: parent.bottom
-                    spacing: 2 * card.u
-                    Repeater {
-                        model: !parent.visible ? 0 : [{ g: "arrow_downward", v: card.rd.netRx || 0 }, { g: "arrow_upward", v: card.rd.netTx || 0 }]
-                        delegate: Row {
-                            required property var modelData
-                            spacing: 4 * card.u
-                            Symbol { text: modelData.g; font.pixelSize: 14 * card.u; color: card.secondary; anchors.verticalCenter: parent.verticalCenter }
-                            Label { text: card.perSec(modelData.v); font.pixelSize: 12 * card.u; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
+                    anchors.verticalCenter: card.cls === "m" ? parent.verticalCenter : undefined
+                    width: card.cls === "s" ? parent.width : 122 * card.u
+                    spacing: 5 * card.u
+                    Row {
+                        spacing: 7 * card.u
+                        Rectangle {
+                            width: 36 * card.u; height: width; radius: 13 * card.u
+                            color: card.netUp ? card.accent : card.wellFill
+                            Symbol {
+                                anchors.centerIn: parent; text: card.netGlyph; font.pixelSize: 20 * card.u
+                                color: card.netUp ? card.accentInk : card.secondary
+                            }
+                        }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: sigLbl.implicitWidth + 12 * card.u; height: 21 * card.u; radius: height / 2
+                            color: card.netUp ? card.pillBg : card.wellFill
+                            Label {
+                                id: sigLbl; anchors.centerIn: parent
+                                color: card.netUp ? card.accent : card.secondary
+                                font.pixelSize: 10 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                                text: card.rd.wifiOn ? ((card.rd.wifiSig || 0) + "%") : card.netUp ? "Live" : "Off"
+                            }
                         }
                     }
+                    Label { width: parent.width; text: card.netName; font.pixelSize: 15 * card.u; font.weight: Font.Bold }
+                    Label {
+                        visible: card.cls !== "s"; width: parent.width; color: card.secondary; font.pixelSize: 10.5 * card.u
+                        text: card.rd.wifiOn ? "Wi-Fi active" : card.netUp ? "Ethernet active" : "Not connected"
+                    }
                 }
-                // medium and large: a minute of traffic, and the rates under it
-                Item {
-                    visible: card.cls !== "s"
-                    anchors.left: netId.right; anchors.leftMargin: 14 * card.u; anchors.right: parent.right
-                    height: card.cls === "m" ? parent.height : parent.height - 118 * card.u
-                    WidgetTrace { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                        height: parent.height - 26 * card.u; points: card.netHist; tone: card.accent; lineWidth: 2 * card.u }
-                    Row {
-                        anchors.bottom: parent.bottom; anchors.right: parent.right
-                        spacing: 12 * card.u
-                        Repeater {
-                            model: !parent.visible ? 0 : [{ g: "arrow_downward", v: card.rd.netRx || 0 }, { g: "arrow_upward", v: card.rd.netTx || 0 }]
-                            delegate: Row {
-                                required property var modelData
-                                spacing: 4 * card.u
-                                Symbol { text: modelData.g; font.pixelSize: 14 * card.u; color: card.secondary; anchors.verticalCenter: parent.verticalCenter }
-                                Label { text: card.perSec(modelData.v); font.pixelSize: 12 * card.u; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
+                // small: compact down/up speed pills at foot
+                Column {
+                    visible: card.cls === "s"
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    spacing: 4 * card.u
+                    Repeater {
+                        model: !parent.visible ? 0 : [
+                            { g: "arrow_downward", v: card.rd.netRx || 0, c: card.accent },
+                            { g: "arrow_upward", v: card.rd.netTx || 0, c: card.seaTone }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: parent.width; height: 24 * card.u; radius: height / 2; color: card.wellFill
+                            Row {
+                                anchors.fill: parent; anchors.leftMargin: 8 * card.u; anchors.rightMargin: 8 * card.u; spacing: 5 * card.u
+                                Symbol { text: modelData.g; font.pixelSize: 13 * card.u; color: modelData.c; anchors.verticalCenter: parent.verticalCenter }
+                                Label { text: card.perSec(modelData.v); font.pixelSize: 11 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
                             }
                         }
                     }
                 }
-                // large: each interface with its share
+                // medium & large: recessed waveform well + speed pills
+                Rectangle {
+                    visible: card.cls !== "s"
+                    anchors.left: netId.right; anchors.leftMargin: 10 * card.u; anchors.right: parent.right
+                    height: card.cls === "m" ? parent.height : parent.height - 134 * card.u
+                    radius: 18 * card.u; color: card.wellFill
+                    WidgetTrace {
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                        anchors.margins: 10 * card.u; anchors.bottomMargin: 0
+                        height: parent.height - 38 * card.u
+                        points: card.netHist; tone: card.accent; guide: card.hairline; lineWidth: 2.2 * card.u
+                    }
+                    Row {
+                        anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.margins: 8 * card.u
+                        spacing: 6 * card.u
+                        Repeater {
+                            model: !parent.visible ? 0 : [
+                                { g: "arrow_downward", v: card.rd.netRx || 0, c: card.accent },
+                                { g: "arrow_upward", v: card.rd.netTx || 0, c: card.seaTone }
+                            ]
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: spRow.implicitWidth + 12 * card.u; height: 21 * card.u; radius: height / 2; color: card.podFill
+                                Row {
+                                    id: spRow; anchors.centerIn: parent; spacing: 3 * card.u
+                                    Symbol { text: modelData.g; font.pixelSize: 12 * card.u; color: modelData.c; anchors.verticalCenter: parent.verticalCenter }
+                                    Label { text: card.perSec(modelData.v); font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter }
+                                }
+                            }
+                        }
+                    }
+                }
+                // large: tonal interface pills
                 Column {
                     visible: card.cls === "l"
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    spacing: 8 * card.u
+                    spacing: 6 * card.u
                     Header { icon: "router"; text: "Interfaces" }
                     Repeater {
-                        model: !parent.visible ? 0 : card.cls === "l" ? Math.min((card.rd.netIf || []).length, 4) : 0
-                        delegate: Item {
+                        model: !parent.visible ? 0 : card.cls === "l" ? Math.min((card.rd.netIf || []).length, 3) : 0
+                        delegate: Rectangle {
                             required property int index
                             readonly property var row: (card.rd.netIf || [])[index] || ({ name: "", rx: 0, tx: 0 })
-                            width: parent.width; height: 20 * card.u
-                            Label { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: row.name; font.pixelSize: 12 * card.u }
-                            Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; color: card.secondary
-                                text: "↓ " + card.perSec(row.rx) + "   ↑ " + card.perSec(row.tx); font.pixelSize: 11 * card.u; font.features: { "tnum": 1 } }
+                            width: parent.width; height: 28 * card.u; radius: 12 * card.u; color: card.wellFill
+                            Label { anchors.left: parent.left; anchors.leftMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter; text: row.name; font.pixelSize: 11.5 * card.u; font.weight: Font.DemiBold }
+                            Label {
+                                anchors.right: parent.right; anchors.rightMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter
+                                color: card.secondary; text: "↓ " + card.perSec(row.rx) + "  ↑ " + card.perSec(row.tx)
+                                font.pixelSize: 10.5 * card.u; font.features: { "tnum": 1 }
+                            }
                         }
                     }
-                    Label { visible: (card.rd.netIf || []).length === 0; text: "No active interfaces"; color: card.secondary; font.pixelSize: 12 * card.u }
+                    Label { visible: (card.rd.netIf || []).length === 0; text: "No active interfaces"; color: card.secondary; font.pixelSize: 11.5 * card.u }
                 }
             }
         }
     }
 
     // =====================================================================================
-    // NOTIFICATIONS
+    // NOTIFICATIONS — Material You Inbox Digest
     // =====================================================================================
-    // Small: how many are waiting, or "all caught up". Medium: the newest two. Large: five.
-    // Each app gets a round initial in a colour of its own, turned off the accent's hue, so
-    // the list reads at a glance without loading app icons in a plain-QtQuick file.
     readonly property var noteList: card.rd.notes || []
     function noteTint(app) {
         var h = 0; app = "" + (app || "");
         for (var i = 0; i < app.length; i++) h = (h * 31 + app.charCodeAt(i)) % 360;
         var a = card.accent;
-        return Qt.hsla(((a.hslHue < 0 ? 0.6 : a.hslHue) + h / 360) % 1, Math.max(0.35, a.hslSaturation), 0.55, 1);
+        return Qt.hsla(((a.hslHue < 0 ? 0.6 : a.hslHue) + h / 360) % 1, Math.max(0.35, a.hslSaturation), 0.52, 1);
     }
     function ago(ts) {
         if (!ts) return "";
@@ -1003,7 +1834,6 @@ Rectangle {
     }
     Timer { interval: 60000; repeat: true; running: card.active && card.visible && (card.kind === "notifications" || card.kind === "quote")
         onTriggered: card.now = new Date() }
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "notifications"
@@ -1011,71 +1841,126 @@ Rectangle {
             Item {
                 visible: card.kind === "notifications"
                 anchors.fill: parent; anchors.margins: card.pad
-                Header { id: noteHead; icon: card.rd.dnd ? "do_not_disturb_on" : "notifications"
-                    text: card.rd.dnd ? "Do not disturb" : "Notifications" }
-                // small: the count
-                Column {
-                    visible: card.cls === "s"
-                    anchors.left: parent.left; anchors.bottom: parent.bottom
-                    spacing: 0
-                    Label { text: card.rd.noteCount || 0; font.pixelSize: 46 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                        visible: (card.rd.noteCount || 0) > 0; bottomPadding: -4 * card.u }
-                    Label { text: (card.rd.noteCount || 0) > 0 ? ((card.rd.noteCount === 1 ? "notification" : "notifications")) : "All caught up"
-                        color: (card.rd.noteCount || 0) > 0 ? card.secondary : card.ink
-                        font.pixelSize: ((card.rd.noteCount || 0) > 0 ? 12 : 15) * card.u; font.weight: (card.rd.noteCount || 0) > 0 ? Font.Normal : Font.DemiBold }
-                    Label { visible: (card.rd.noteCount || 0) > 0 && card.noteList.length > 0; width: card.width - card.pad * 2
-                        text: card.noteList.length ? "Latest: " + (card.noteList[0].appName || "") : ""; color: card.secondary; font.pixelSize: 10 * card.u }
+                RowLayout {
+                    id: noteHead
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    Header {
+                        icon: card.rd.dnd ? "do_not_disturb_on" : "notifications"
+                        text: card.rd.dnd ? "Silent" : "Inbox"
+                    }
+                    Item { Layout.fillWidth: true }
+                    Rectangle {
+                        visible: (card.rd.noteCount || 0) > 0 && card.cls !== "s"
+                        implicitWidth: Math.max(22 * card.u, cntL.implicitWidth + 12 * card.u)
+                        implicitHeight: 22 * card.u; radius: height / 2
+                        color: card.accent
+                        Label {
+                            id: cntL; anchors.centerIn: parent
+                            text: String(card.rd.noteCount || 0); color: card.accentInk
+                            font.pixelSize: 10.5 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                        }
+                    }
                 }
-                // medium and large: the newest few
+                // small: bold unread count + latest sender pill (or caught-up badge)
+                Item {
+                    visible: card.cls === "s"
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: noteHead.bottom; anchors.bottom: parent.bottom
+                    anchors.topMargin: 6 * card.u
+                    Column {
+                        visible: (card.rd.noteCount || 0) > 0
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 4 * card.u
+                        Label {
+                            text: card.rd.noteCount || 0; color: card.accent
+                            font.pixelSize: 44 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                            bottomPadding: -6 * card.u
+                        }
+                        Rectangle {
+                            width: parent.width; height: 24 * card.u; radius: height / 2; color: card.wellFill
+                            Label {
+                                anchors.fill: parent; anchors.leftMargin: 9 * card.u; anchors.rightMargin: 9 * card.u
+                                verticalAlignment: Text.AlignVCenter
+                                text: card.noteList.length ? (card.noteList[0].appName || "New message") : ((card.rd.noteCount === 1 ? "1 unread" : card.rd.noteCount + " unread"))
+                                color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.Medium
+                            }
+                        }
+                    }
+                    Column {
+                        visible: (card.rd.noteCount || 0) === 0
+                        anchors.centerIn: parent; spacing: 6 * card.u
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 44 * card.u; height: width; radius: 16 * card.u; color: card.primaryContainer
+                            Symbol { anchors.centerIn: parent; text: "done_all"; font.pixelSize: 22 * card.u; color: card.accent }
+                        }
+                        Label { anchors.horizontalCenter: parent.horizontalCenter; text: "All caught up"; font.pixelSize: 12 * card.u; font.weight: Font.DemiBold }
+                    }
+                }
+                // medium & large: tonal notification pill cards
                 Column {
-                    visible: card.cls !== "s"
+                    visible: card.cls !== "s" && card.noteList.length > 0
                     anchors.top: noteHead.bottom; anchors.topMargin: 10 * card.u
                     anchors.left: parent.left; anchors.right: parent.right
-                    spacing: 9 * card.u
+                    spacing: 7 * card.u
                     Repeater {
                         model: !parent.visible ? 0 : card.cls === "s" ? 0 : Math.min(card.noteList.length, card.cls === "l" ? 5 : 2)
-                        delegate: Row {
+                        delegate: Rectangle {
                             id: nr
                             required property int index
                             readonly property var n: card.noteList[index] || ({})
-                            width: parent.width
-                            spacing: 10 * card.u
-                            Rectangle {
-                                width: 30 * card.u; height: width; radius: width / 2; color: card.noteTint(nr.n.appName)
-                                Label { anchors.centerIn: parent; text: ("" + (nr.n.appName || "?")).charAt(0).toUpperCase()
-                                    color: "white"; font.pixelSize: 13 * card.u; font.weight: Font.DemiBold }
-                            }
-                            Column {
-                                width: nr.width - 40 * card.u; spacing: 1 * card.u
-                                anchors.verticalCenter: parent.verticalCenter
-                                Item {
-                                    width: parent.width; height: 16 * card.u
-                                    Label { anchors.left: parent.left; width: parent.width - 34 * card.u; font.pixelSize: 12 * card.u; font.weight: Font.DemiBold
-                                        text: nr.n.summary || nr.n.appName || "" }
-                                    Label { anchors.right: parent.right; color: card.secondary; font.pixelSize: 10 * card.u; text: card.ago(nr.n.ts) }
+                            width: parent.width; height: 48 * card.u; radius: 15 * card.u
+                            color: card.wellFill
+                            Row {
+                                anchors.fill: parent; anchors.margins: 8 * card.u; spacing: 9 * card.u
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 32 * card.u; height: width; radius: 12 * card.u; color: card.noteTint(nr.n.appName)
+                                    Label {
+                                        anchors.centerIn: parent; text: ("" + (nr.n.appName || "?")).charAt(0).toUpperCase()
+                                        color: "white"; font.pixelSize: 13 * card.u; font.weight: Font.Bold
+                                    }
                                 }
-                                Label { width: parent.width; color: card.secondary; font.pixelSize: 11 * card.u; visible: text !== ""
-                                    text: ("" + (nr.n.body || "")).replace(/<[^>]*>/g, "").replace(/\s+/g, " ") }
+                                Column {
+                                    width: parent.width - 41 * card.u; spacing: 1.5 * card.u
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Item {
+                                        width: parent.width; height: 15 * card.u
+                                        Label {
+                                            anchors.left: parent.left; width: parent.width - 34 * card.u
+                                            font.pixelSize: 12 * card.u; font.weight: Font.DemiBold
+                                            text: nr.n.summary || nr.n.appName || ""
+                                        }
+                                        Label {
+                                            anchors.right: parent.right; color: card.secondary
+                                            font.pixelSize: 9.5 * card.u; text: card.ago(nr.n.ts); font.features: { "tnum": 1 }
+                                        }
+                                    }
+                                    Label {
+                                        width: parent.width; color: card.secondary; font.pixelSize: 10.5 * card.u
+                                        visible: text !== ""
+                                        text: ("" + (nr.n.body || "")).replace(/<[^>]*>/g, "").replace(/\s+/g, " ")
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 Column {
                     visible: card.cls !== "s" && card.noteList.length === 0
-                    anchors.centerIn: parent; anchors.verticalCenterOffset: 8 * card.u
-                    spacing: 4 * card.u
-                    Symbol { anchors.horizontalCenter: parent.horizontalCenter; text: "done_all"; font.pixelSize: 26 * card.u; color: card.secondary }
-                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: "All caught up"; color: card.secondary; font.pixelSize: 12 * card.u }
+                    anchors.centerIn: parent; anchors.verticalCenterOffset: 8 * card.u; spacing: 6 * card.u
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 44 * card.u; height: width; radius: 16 * card.u; color: card.primaryContainer
+                        Symbol { anchors.centerIn: parent; text: "done_all"; font.pixelSize: 22 * card.u; color: card.accent }
+                    }
+                    Label { anchors.horizontalCenter: parent.horizontalCenter; text: "All caught up"; color: card.secondary; font.pixelSize: 12 * card.u; font.weight: Font.Medium }
                 }
             }
         }
     }
 
     // =====================================================================================
-    // QUOTE
+    // QUOTE — Material You Editorial Reflection × Coastal Horizon
     // =====================================================================================
-    // One a day, from writers long out of copyright, picked by the date so every widget and
-    // every screen agrees; a click moves on to the next one.
     readonly property var quotes: [
         ["The obstacle is the way.", "Marcus Aurelius"],
         ["Luck is what happens when preparation meets opportunity.", "Seneca"],
@@ -1115,45 +2000,70 @@ Rectangle {
         var d = card.now, start = new Date(d.getFullYear(), 0, 0);
         return (Math.floor((d - start) / 86400000) + card.quoteShift) % card.quotes.length;
     }
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "quote"
         sourceComponent: Component {
             Item {
                 visible: card.kind === "quote"
-                anchors.fill: parent; anchors.margins: card.pad
-                Label { id: qMark; text: "\u201C"; font.family: "serif"; font.weight: Font.Bold; color: card.accent
-                    font.pixelSize: (card.cls === "l" ? 72 : 52) * card.u; height: font.pixelSize * 0.48; verticalAlignment: Text.AlignTop
-                    topPadding: -font.pixelSize * 0.12 }
-                Label {
-                    anchors.top: qMark.bottom; anchors.topMargin: (card.cls === "s" ? 4 : 8) * card.u
-                    anchors.left: parent.left; anchors.right: parent.right
-                    anchors.bottom: qBy.top; anchors.bottomMargin: 6 * card.u
-                    text: card.quotes[card.quoteIx][0]
-                    wrapMode: Text.WordWrap; elide: Text.ElideRight
-                    verticalAlignment: Text.AlignTop
-                    fontSizeMode: Text.Fit; minimumPixelSize: Math.round(10 * card.u)
-                    font.pixelSize: (card.cls === "s" ? 15 : card.cls === "m" ? 19 : 26) * card.u
-                    font.weight: Font.Medium; lineHeight: 1.12
-                }
-                Label {
-                    id: qBy
+                anchors.fill: parent
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    text: "— " + card.quotes[card.quoteIx][1]
-                    color: card.secondary; font.pixelSize: 11 * card.u
+                    height: parent.height * 0.36; color1: card.swell1; color2: card.swell2
+                    level: 0.40; amp: 4.5 * card.u; phase: 2.3
                 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: card.quoteShift++ }
+                Item {
+                    anchors.fill: parent; anchors.margins: card.pad
+                    // Expressive tonal quotation badge
+                    Rectangle {
+                        id: qBadge
+                        width: (card.cls === "l" ? 36 : 28) * card.u; height: width; radius: 11 * card.u
+                        color: card.accent
+                        Symbol { anchors.centerIn: parent; text: "format_quote"; color: card.accentInk; font.pixelSize: (card.cls === "l" ? 20 : 16) * card.u }
+                    }
+                    Label {
+                        anchors.top: qBadge.bottom; anchors.topMargin: (card.cls === "s" ? 8 : 10) * card.u
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.bottom: qFooter.top; anchors.bottomMargin: 8 * card.u
+                        text: card.quotes[card.quoteIx][0]
+                        color: card.containerInk
+                        wrapMode: Text.WordWrap; elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                        fontSizeMode: Text.Fit; minimumPixelSize: Math.round(10 * card.u)
+                        font.pixelSize: (card.cls === "s" ? 14.5 : card.cls === "m" ? 18.5 : 25) * card.u
+                        font.weight: Font.DemiBold; lineHeight: 1.18
+                    }
+                    RowLayout {
+                        id: qFooter
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        Rectangle {
+                            implicitWidth: Math.min(qAuthor.implicitWidth + 16 * card.u, parent.width - 28 * card.u)
+                            implicitHeight: 22 * card.u; radius: height / 2
+                            color: card.podFill
+                            Label {
+                                id: qAuthor; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 12 * card.u)
+                                text: card.quotes[card.quoteIx][1]
+                                color: card.ink; font.pixelSize: 10.5 * card.u; font.weight: Font.Medium
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitWidth: 22 * card.u; implicitHeight: 22 * card.u; radius: height / 2
+                            color: card.podFill
+                            Symbol { anchors.centerIn: parent; text: "arrow_forward"; font.pixelSize: 13 * card.u; color: card.accent }
+                        }
+                    }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: card.quoteShift++ }
+                }
             }
         }
     }
 
     // =====================================================================================
-    // PHOTO
+    // PHOTO — Material You Framed Gallery with Floating Frosted Caption Pill
     // =====================================================================================
-    // A picture from a folder, filling the tile, changing every fifteen minutes or on a click,
-    // with the date it was taken (well, last changed) across the foot, as macOS's Photos.
-    // Only a photo widget reading a folder has one: each FolderListModel keeps its own thread.
     Instantiator {
         id: photoModel
         active: card.kind === "photo" && !card.photoFromList
@@ -1175,7 +2085,6 @@ Rectangle {
     readonly property bool photoFromList: card.photoList.length > 0
     readonly property int photoCount: card.photoFromList ? card.photoList.length : (card.photos ? card.photos.count : 0)
     readonly property int photoAt: card.photoCount > 0 ? card.photoIx % card.photoCount : -1
-    // Instantiate only the selected kind/size; keep it resident while hidden.
     Loader {
         anchors.fill: parent
         active: card.kind === "photo"
@@ -1185,11 +2094,9 @@ Rectangle {
                 anchors.fill: parent
                 Image {
                     id: photoImg
-                    anchors.fill: parent
-                    visible: false
+                    anchors.fill: parent; visible: false
                     source: card.photoAt < 0 ? "" : card.photoFromList ? card.photoList[card.photoAt].u : card.photos.get(card.photoAt, "fileUrl")
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true; cache: false
+                    fillMode: Image.PreserveAspectCrop; asynchronous: true; cache: false
                     sourceSize.width: Math.max(360, card.width * 1.5)
                 }
                 Rectangle { id: photoMask; anchors.fill: parent; radius: card.radius; visible: false; layer.enabled: true }
@@ -1198,58 +2105,68 @@ Rectangle {
                     visible: photoImg.status === Image.Ready
                     maskEnabled: true; maskSource: photoMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1
                 }
-                // nothing to show: say where it is looking
+                // Empty/loading state
                 Rectangle {
                     anchors.fill: parent; radius: card.radius
                     visible: photoImg.status !== Image.Ready
                     color: Qt.rgba(card.surface.r, card.surface.g, card.surface.b, Math.max(0.6, card.fill))
                     Column {
-                        anchors.centerIn: parent; spacing: 4 * card.u; width: parent.width - 2 * card.pad
-                        Symbol { anchors.horizontalCenter: parent.horizontalCenter; text: "photo_library"; font.pixelSize: 28 * card.u; color: card.secondary }
-                        Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; color: card.secondary; font.pixelSize: 11 * card.u
+                        anchors.centerIn: parent; spacing: 6 * card.u; width: parent.width - 2 * card.pad
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 44 * card.u; height: width; radius: 15 * card.u; color: card.primaryContainer
+                            Symbol { anchors.centerIn: parent; text: "photo_library"; font.pixelSize: 22 * card.u; color: card.accent }
+                        }
+                        Label {
+                            width: parent.width; horizontalAlignment: Text.AlignHCenter; color: card.secondary; font.pixelSize: 11 * card.u
                             text: !card.photoFromList && !!card.photos && card.photos.status === FolderListModel.Ready && card.photos.count === 0
-                                ? "No pictures in " + card.photoDir.replace(/^.*\//, "") : "Photos" }
+                                ? "No pictures in " + card.photoDir.replace(/^.*\//, "") : "Photos"
+                        }
                     }
                 }
-                // the foot: a soft shade so the date reads on any picture
+                // Floating Material You frosted pill caption
                 Rectangle {
-                    visible: photoImg.status === Image.Ready
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: 54 * card.u; radius: card.radius
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: "transparent" }
-                        GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.45) }
+                    visible: photoImg.status === Image.Ready && photoCap.text.length > 0
+                    anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 10 * card.u
+                    width: Math.min(photoCap.implicitWidth + 34 * card.u, parent.width - 20 * card.u)
+                    height: 26 * card.u; radius: height / 2
+                    color: Qt.rgba(0.08, 0.09, 0.12, 0.62)
+                    Symbol {
+                        anchors.left: parent.left; anchors.leftMargin: 9 * card.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "photo_camera"; color: "white"; font.pixelSize: 12.5 * card.u
                     }
                     Label {
-                        anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 12 * card.u
-                        width: parent.width - 24 * card.u
-                        color: "white"; font.pixelSize: 11 * card.u; font.weight: Font.DemiBold
+                        id: photoCap
+                        anchors.left: parent.left; anchors.leftMargin: 26 * card.u
+                        anchors.right: parent.right; anchors.rightMargin: 9 * card.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "white"; font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold
                         elide: Text.ElideRight
                         text: card.photoAt < 0 ? "" : card.photoFromList ? card.photoList[card.photoAt].cap
-                            : Qt.formatDate(card.photos.get(card.photoAt, "fileModified"), "d MMMM yyyy")
+                            : Qt.formatDate(card.photos.get(card.photoAt, "fileModified"), "d MMM yyyy")
                     }
                 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onClicked: card.photoIx = (card.photoIx + 1) % Math.max(1, card.photoCount) }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: card.photoIx = (card.photoIx + 1) % Math.max(1, card.photoCount)
+                }
             }
         }
     }
 
     // =====================================================================================
-    // AI USAGE
+    // AI USAGE — Material You Quota Ring & Tactile Plan Pills
     // =====================================================================================
-    // Same family as the battery rings and the calendar page: one accent tile, a ring,
-    // a figure. The marks are the selector. The ring is how much of this week's usage
-    // landed today, so a quiet tool reads as an empty ring rather than a wall of text.
     Loader {
         anchors.fill: parent
         active: card.kind === "ai"
         sourceComponent: Component {
             Item {
                 id: ai
+                visible: card.kind === "ai"
                 anchors.fill: parent
-                anchors.margins: card.pad
-                clip: true
+                clip: card.fill > 0.05 || card.kind === "photo" || card.kind === "tide"
                 property string focusId: ""
                 readonly property var usage: (card.readings && card.readings.aiUsage) ? card.readings.aiUsage : ({})
                 function rowLive(id) {
@@ -1284,382 +2201,316 @@ Rectangle {
                 }
                 readonly property real peak: {
                     var m = 1;
-                    for (var i = 0; i < tools.length; i++)
-                        m = Math.max(m, Number(tools[i].today) || 0);
+                    for (var i = 0; i < tools.length; i++) m = Math.max(m, Number(tools[i].today) || 0);
                     return m;
                 }
                 function pick(id) { ai.focusId = id }
-
-                // small: the chosen tool, large, and a tap moves to the next one
-                Column {
-                    visible: card.cls === "s"
-                    anchors.centerIn: parent
-                    spacing: 6 * card.u
-                    width: parent.width
-                    Item {
-                        id: smallDial
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: 78 * card.u; height: width
-                        Shape {
-                            anchors.fill: parent
-                            preferredRendererType: Shape.CurveRenderer
-                            ShapePath {
-                                strokeColor: Qt.rgba(card.secondary.r, card.secondary.g, card.secondary.b, 0.28)
-                                strokeWidth: 7 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                PathAngleArc { centerX: smallDial.width / 2; centerY: smallDial.height / 2
-                                    radiusX: smallDial.width / 2 - 4 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
-                            }
-                            ShapePath {
-                                strokeColor: card.accent; strokeWidth: 7 * card.u
-                                fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                PathAngleArc { centerX: smallDial.width / 2; centerY: smallDial.height / 2
-                                    radiusX: smallDial.width / 2 - 4 * card.u; radiusY: radiusX
-                                    startAngle: -90; sweepAngle: 3.6 * Math.max(ai.shown ? 2 : 0, ai.weekShare) }
-                            }
-                        }
-                        AiMark {
-                            anchors.centerIn: parent
-                            width: (ai.shown && ai.shown.with ? 36 : 26) * card.u; height: 26 * card.u
-                            tool: ai.shown ? ai.shown.id : "claude"
-                            also: (ai.shown && ai.shown.with) ? ai.shown.with : ""
-                            ink: card.ink
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (!ai.tools.length) return;
-                                var at = 0;
-                                for (var i = 0; i < ai.tools.length; i++)
-                                    if (ai.tools[i].id === (ai.shown ? ai.shown.id : "")) at = i;
-                                ai.pick(ai.tools[(at + 1) % ai.tools.length].id);
-                            }
-                        }
-                    }
-                    Label {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        text: ai.shown ? (ai.shown.unit === "left" ? ai.pct(ai.shown.today) : ai.shown.todayLabel) : "0"
-                        font.pixelSize: 26 * card.u
-                        font.weight: Font.DemiBold
-                        font.features: { "tnum": 1 }
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        color: card.secondary
-                        font.pixelSize: 11 * card.u
-                        elide: Text.ElideRight
-                        text: ai.shown
-                            ? (ai.shown.unit === "left"
-                                ? (ai.shown.name + (ai.shown.weekLabel ? (" · " + ai.shown.weekLabel) : " left"))
-                                : (ai.shown.name + " · " + ai.shown.unit))
-                            : "No usage yet"
-                    }
-                    Label {
-                        visible: ai.shown && (ai.shown.pace || "").length > 0
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        color: card.secondary
-                        font.pixelSize: 10 * card.u
-                        wrapMode: Text.WordWrap
-                        text: ai.shown ? (ai.shown.pace || "") : ""
-                    }
+                function quotaColor(row) {
+                    if (!row || row.unit !== "left") return card.accent;
+                    var v = Number(row.today) || 0;
+                    return v <= 5 ? card.crit : v <= 20 ? card.warn : card.accent;
                 }
 
-                // medium: the figure on the left, the plans spread down the rest of the card
+                TideWave {
+                    visible: card.showSwell
+                    bottomRadius: card.radius
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: parent.height * 0.34; color1: card.swell1; color2: card.swell2
+                    level: 0.38; amp: 4 * card.u; phase: 1.7
+                }
+
                 Item {
-                    visible: card.cls === "m"
-                    anchors.fill: parent
+                    anchors.fill: parent; anchors.margins: card.pad
+
+                    // small: sculptural ring + figure + tool pill (tap to cycle)
                     Column {
-                        id: medFigure
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 118 * card.u
-                        spacing: 2 * card.u
+                        visible: card.cls === "s"
+                        anchors.centerIn: parent; spacing: 5 * card.u; width: parent.width
                         Item {
-                            id: medDial
-                            width: 64 * card.u; height: width
+                            id: smallDial
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 72 * card.u; height: width
+                            Rectangle {
+                                anchors.centerIn: parent; width: parent.width - 14 * card.u; height: width; radius: width / 2
+                                color: card.podFill
+                            }
                             Shape {
-                                anchors.fill: parent
-                                preferredRendererType: Shape.CurveRenderer
+                                anchors.fill: parent; preferredRendererType: Shape.CurveRenderer
                                 ShapePath {
-                                    strokeColor: Qt.rgba(card.secondary.r, card.secondary.g, card.secondary.b, 0.28)
-                                    strokeWidth: 6 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                    PathAngleArc { centerX: medDial.width / 2; centerY: medDial.height / 2
-                                        radiusX: medDial.width / 2 - 3 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
+                                    strokeColor: card.trackColor; strokeWidth: 7 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                    PathAngleArc {
+                                        centerX: smallDial.width / 2; centerY: smallDial.height / 2
+                                        radiusX: smallDial.width / 2 - 4 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360
+                                    }
                                 }
                                 ShapePath {
-                                    strokeColor: card.accent; strokeWidth: 6 * card.u
-                                    fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                    PathAngleArc { centerX: medDial.width / 2; centerY: medDial.height / 2
-                                        radiusX: medDial.width / 2 - 3 * card.u; radiusY: radiusX
-                                        startAngle: -90; sweepAngle: 3.6 * Math.max(ai.shown ? 2 : 0, ai.weekShare) }
+                                    strokeColor: ai.quotaColor(ai.shown); strokeWidth: 7 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                    PathAngleArc {
+                                        centerX: smallDial.width / 2; centerY: smallDial.height / 2
+                                        radiusX: smallDial.width / 2 - 4 * card.u; radiusY: radiusX
+                                        startAngle: -90; sweepAngle: 3.6 * Math.max(ai.shown ? 2 : 0, ai.weekShare)
+                                    }
                                 }
                             }
                             AiMark {
                                 anchors.centerIn: parent
-                                width: (ai.shown && ai.shown.with ? 32 : 22) * card.u; height: 22 * card.u
+                                width: (ai.shown && ai.shown.with ? 32 : 24) * card.u; height: 24 * card.u
                                 tool: ai.shown ? ai.shown.id : "claude"
                                 also: (ai.shown && ai.shown.with) ? ai.shown.with : ""
                                 ink: card.ink
                             }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (!ai.tools.length) return;
+                                    var at = 0;
+                                    for (var i = 0; i < ai.tools.length; i++)
+                                        if (ai.tools[i].id === (ai.shown ? ai.shown.id : "")) at = i;
+                                    ai.pick(ai.tools[(at + 1) % ai.tools.length].id);
+                                }
+                            }
                         }
                         Label {
-                            width: parent.width
+                            anchors.horizontalCenter: parent.horizontalCenter; width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
                             text: ai.shown ? (ai.shown.unit === "left" ? ai.pct(ai.shown.today) : ai.shown.todayLabel) : "0"
-                            font.pixelSize: 28 * card.u
-                            font.weight: Font.DemiBold
-                            font.features: { "tnum": 1 }
-                            elide: Text.ElideRight
+                            font.pixelSize: 25 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
                         }
-                        Label {
-                            width: parent.width
-                            color: card.secondary
-                            font.pixelSize: 11 * card.u
-                            elide: Text.ElideRight
-                            text: ai.shown
-                                ? (ai.shown.unit === "left"
-                                    ? (ai.shown.weekLabel || (ai.shown.name + " left"))
-                                    : (ai.shown.name + " today"))
-                                : "No usage yet"
-                        }
-                        Label {
-                            visible: ai.shown && (ai.shown.pace || "").length > 0
-                            width: parent.width
-                            color: card.secondary
-                            font.pixelSize: 10 * card.u
-                            wrapMode: Text.WordWrap
-                            text: ai.shown ? (ai.shown.pace || "") : ""
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.min(sAiSub.implicitWidth + 14 * card.u, parent.width)
+                            height: 20 * card.u; radius: height / 2; color: card.podFill
+                            Label {
+                                id: sAiSub; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 10 * card.u)
+                                horizontalAlignment: Text.AlignHCenter; color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.Medium
+                                text: ai.shown
+                                    ? (ai.shown.unit === "left"
+                                        ? (ai.shown.name + (ai.shown.weekLabel ? (" · " + ai.shown.weekLabel) : " left"))
+                                        : (ai.shown.name + " · " + ai.shown.unit))
+                                    : "No usage yet"
+                            }
                         }
                     }
-                    Column {
-                        id: medList
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.left: medFigure.right
-                        anchors.leftMargin: 14 * card.u
-                        anchors.right: parent.right
-                        spacing: 0
-                        Repeater {
-                            model: Math.min(ai.tools.length, 4)
-                            delegate: Item {
-                                required property int index
-                                readonly property var row: ai.tools[index] || ({})
-                                readonly property bool on: ai.shown && row.id === ai.shown.id
-                                width: medList.width
-                                height: medList.height / Math.max(1, Math.min(ai.tools.length, 4))
+
+                    // medium: hero dial + figure left, tactile plan pills right
+                    Item {
+                        visible: card.cls === "m"
+                        anchors.fill: parent
+                        Column {
+                            id: medFigure
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 118 * card.u; spacing: 3 * card.u
+                            Item {
+                                id: medDial
+                                width: 58 * card.u; height: width
                                 Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width
-                                height: Math.min(32 * card.u, parent.height - 4 * card.u)
-                                radius: height / 2
-                                color: on ? card.surface : "transparent"
-                                Item {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 4 * card.u
-                                    anchors.rightMargin: 8 * card.u
-                                    Rectangle {
-                                        id: medMark
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: (row.with ? 26 : 20) * card.u; height: width; radius: width / 2
-                                        color: on ? card.accent : Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.08)
-                                        AiMark {
-                                            anchors.centerIn: parent
-                                            width: (row.with ? 16 : 12) * card.u; height: 12 * card.u
-                                            tool: row.id || "claude"
-                                            also: row.with || ""
-                                            ink: on ? card.accentInk : card.ink
+                                    anchors.centerIn: parent; width: parent.width - 12 * card.u; height: width; radius: width / 2
+                                    color: card.podFill
+                                }
+                                Shape {
+                                    anchors.fill: parent; preferredRendererType: Shape.CurveRenderer
+                                    ShapePath {
+                                        strokeColor: card.trackColor; strokeWidth: 6 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                        PathAngleArc {
+                                            centerX: medDial.width / 2; centerY: medDial.height / 2
+                                            radiusX: medDial.width / 2 - 3 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360
                                         }
                                     }
-                                    Label {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.left: medMark.right
-                                        anchors.leftMargin: 6 * card.u
-                                        anchors.rightMargin: 6 * card.u
-                                        text: (row.name || "")
-                                        font.pixelSize: 12 * card.u
-                                        font.weight: on ? Font.DemiBold : Font.Normal
-                                        elide: Text.ElideRight
-                                        anchors.right: liveDot.left
-                                    }
-                                    Rectangle {
-                                        id: liveDot
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.right: medLeft.left
-                                        anchors.rightMargin: ai.rowLive(row.id) ? 6 * card.u : 0
-                                        width: ai.rowLive(row.id) ? 7 * card.u : 0
-                                        height: width; radius: width / 2
-                                        color: "#1b7a4b"
-                                        border.width: ai.rowLive(row.id) ? 1 : 0
-                                        border.color: "#ffffff"
-                                        visible: ai.rowLive(row.id)
-                                    }
-                                    Label {
-                                        id: medLeft
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.right: parent.right
-                                        visible: row.unit === "left" && row.today !== undefined
-                                        text: ai.pct(row.today)
-                                        color: (Number(row.today) <= 5) ? card.crit
-                                            : ((Number(row.today) <= 20) ? card.warn : card.secondary)
-                                        font.pixelSize: 11 * card.u
-                                        font.features: { "tnum": 1 }
+                                    ShapePath {
+                                        strokeColor: ai.quotaColor(ai.shown); strokeWidth: 6 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                        PathAngleArc {
+                                            centerX: medDial.width / 2; centerY: medDial.height / 2
+                                            radiusX: medDial.width / 2 - 3 * card.u; radiusY: radiusX
+                                            startAngle: -90; sweepAngle: 3.6 * Math.max(ai.shown ? 2 : 0, ai.weekShare)
+                                        }
                                     }
                                 }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: ai.pick(row.id || "")
+                                AiMark {
+                                    anchors.centerIn: parent
+                                    width: (ai.shown && ai.shown.with ? 28 : 20) * card.u; height: 20 * card.u
+                                    tool: ai.shown ? ai.shown.id : "claude"
+                                    also: (ai.shown && ai.shown.with) ? ai.shown.with : ""
+                                    ink: card.ink
+                                }
+                            }
+                            Label {
+                                width: parent.width
+                                text: ai.shown ? (ai.shown.unit === "left" ? ai.pct(ai.shown.today) : ai.shown.todayLabel) : "0"
+                                font.pixelSize: 27 * card.u; font.weight: Font.Bold; font.letterSpacing: -0.6 * card.u
+                                font.features: { "tnum": 1 }
+                            }
+                            Label {
+                                width: parent.width; color: card.secondary; font.pixelSize: 10.5 * card.u; font.weight: Font.Medium
+                                text: ai.shown
+                                    ? (ai.shown.unit === "left" ? (ai.shown.weekLabel || (ai.shown.name + " left")) : (ai.shown.name + " today"))
+                                    : "No usage yet"
+                            }
+                            Label {
+                                visible: !!ai.shown && (ai.shown.pace || "").length > 0
+                                width: parent.width; color: card.secondary; font.pixelSize: 9.5 * card.u
+                                wrapMode: Text.WordWrap; maximumLineCount: 2
+                                text: ai.shown ? (ai.shown.pace || "") : ""
+                            }
+                        }
+                        Column {
+                            id: medList
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.left: medFigure.right; anchors.leftMargin: 12 * card.u; anchors.right: parent.right
+                            spacing: 0
+                            Repeater {
+                                model: !parent.visible ? 0 : Math.min(ai.tools.length, 4)
+                                delegate: Item {
+                                    required property int index
+                                    readonly property var row: ai.tools[index] || ({})
+                                    readonly property bool on: ai.shown && row.id === ai.shown.id
+                                    width: medList.width
+                                    height: medList.height / Math.max(1, Math.min(ai.tools.length, 4))
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width; height: Math.min(31 * card.u, parent.height - 3 * card.u)
+                                        radius: height / 2
+                                        color: on ? card.podFill : Qt.rgba(card.surfHigh.r, card.surfHigh.g, card.surfHigh.b, 0.14 * card.fill)
+                                        border.width: on && card.isSolid ? 1 : 0; border.color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.35)
+                                        Item {
+                                            anchors.fill: parent; anchors.leftMargin: 5 * card.u; anchors.rightMargin: 9 * card.u
+                                            Rectangle {
+                                                id: medMark; anchors.verticalCenter: parent.verticalCenter
+                                                width: (row.with ? 25 : 21) * card.u; height: 21 * card.u; radius: height / 2
+                                                color: on ? card.accent : card.pillBg
+                                                AiMark {
+                                                    anchors.centerIn: parent
+                                                    width: (row.with ? 16 : 12) * card.u; height: 12 * card.u
+                                                    tool: row.id || "claude"; also: row.with || ""
+                                                    ink: on ? card.accentInk : card.ink
+                                                }
+                                            }
+                                            Label {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.left: medMark.right; anchors.leftMargin: 6 * card.u
+                                                anchors.right: liveDot.left; anchors.rightMargin: 5 * card.u
+                                                text: row.name || ""; font.pixelSize: 11.5 * card.u
+                                                font.weight: on ? Font.DemiBold : Font.Normal
+                                            }
+                                            Rectangle {
+                                                id: liveDot; anchors.verticalCenter: parent.verticalCenter
+                                                anchors.right: medLeft.left; anchors.rightMargin: ai.rowLive(row.id) ? 5 * card.u : 0
+                                                width: ai.rowLive(row.id) ? 6.5 * card.u : 0; height: width; radius: width / 2
+                                                color: card.ok; visible: ai.rowLive(row.id)
+                                            }
+                                            Label {
+                                                id: medLeft; anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right
+                                                visible: row.unit === "left" && row.today !== undefined
+                                                text: ai.pct(row.today)
+                                                color: (Number(row.today) <= 5) ? card.crit : ((Number(row.today) <= 20) ? card.warn : (on ? card.accent : card.secondary))
+                                                font.pixelSize: 11 * card.u; font.weight: on ? Font.Bold : Font.Medium; font.features: { "tnum": 1 }
+                                            }
+                                        }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ai.pick(row.id || "") }
+                                    }
                                 }
                             }
                         }
                     }
 
-                // large: the marks across the top, then the figure and how the week compares
-                Column {
-                    visible: card.cls === "l"
-                    anchors.fill: parent
-                    spacing: 12 * card.u
-                    Row {
-                        width: parent.width
-                        spacing: 8 * card.u
-                        Repeater {
-                            model: Math.min(ai.tools.length, 4)
-                            delegate: Rectangle {
-                                required property int index
-                                readonly property var row: ai.tools[index] || ({})
-                                readonly property bool on: ai.shown && row.id === ai.shown.id
-                                width: (parent.width - Math.max(0, Math.min(ai.tools.length, 4) - 1) * 8 * card.u) / Math.max(1, Math.min(ai.tools.length, 4))
-                                height: 64 * card.u
-                                radius: 16 * card.u
-                                color: on ? card.surface : Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.05)
-                                border.width: on ? 1 : 0
-                                border.color: Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.45)
-                                Column {
-                                    anchors.centerIn: parent
-                                    spacing: 4 * card.u
-                                    AiMark {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: (row.with ? 28 : 18) * card.u; height: 18 * card.u
-                                        tool: row.id || "claude"
-                                        also: row.with || ""
-                                        ink: card.ink
+                    // large: 4 tool switcher pods + hero figure + thick M3 comparison bars
+                    Column {
+                        visible: card.cls === "l"
+                        anchors.fill: parent; spacing: 11 * card.u
+                        Row {
+                            width: parent.width; spacing: 7 * card.u
+                            Repeater {
+                                model: !parent.visible ? 0 : Math.min(ai.tools.length, 4)
+                                delegate: Rectangle {
+                                    required property int index
+                                    readonly property var row: ai.tools[index] || ({})
+                                    readonly property bool on: ai.shown && row.id === ai.shown.id
+                                    width: (parent.width - Math.max(0, Math.min(ai.tools.length, 4) - 1) * 7 * card.u) / Math.max(1, Math.min(ai.tools.length, 4))
+                                    height: 62 * card.u; radius: 18 * card.u
+                                    color: on ? card.podFill : Qt.rgba(card.surfHigh.r, card.surfHigh.g, card.surfHigh.b, 0.25 * card.fill)
+                                    border.width: on && card.isSolid ? 1.5 : 0; border.color: card.accent
+                                    Column {
+                                        anchors.centerIn: parent; spacing: 5 * card.u
+                                        AiMark {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: (row.with ? 28 : 20) * card.u; height: 20 * card.u
+                                            tool: row.id || "claude"; also: row.with || ""; ink: card.ink
+                                        }
+                                        Label {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            width: parent.parent.width - 8 * card.u; horizontalAlignment: Text.AlignHCenter
+                                            text: row.name || ""; font.pixelSize: 10 * card.u; font.weight: on ? Font.Bold : Font.Medium
+                                        }
                                     }
-                                    Label {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: parent.parent.width - 8 * card.u
-                                        horizontalAlignment: Text.AlignHCenter
-                                        text: row.name || ""
-                                        font.pixelSize: 10 * card.u
-                                        font.weight: on ? Font.DemiBold : Font.Normal
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: ai.pick(row.id || "")
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ai.pick(row.id || "") }
                                 }
                             }
                         }
-                    }
-                    Label {
-                        text: ai.shown ? (ai.shown.unit === "left" ? ai.pct(ai.shown.today) : ai.shown.todayLabel) : "0"
-                        font.pixelSize: 42 * card.u
-                        font.weight: Font.DemiBold
-                        font.features: { "tnum": 1 }
-                        elide: Text.ElideRight
-                        width: parent.width
-                    }
-                    Label {
-                        width: parent.width
-                        color: card.secondary
-                        font.pixelSize: 12 * card.u
-                        elide: Text.ElideRight
-                        text: ai.shown
-                            ? (ai.shown.unit === "left"
-                                ? (ai.shown.name + " · " + ai.pct(ai.shown.today) + " left"
-                                    + (ai.shown.weekLabel ? (" · " + ai.shown.weekLabel) : "")
-                                    + (ai.shown.detail ? (" · " + ai.shown.detail) : ""))
-                                : (ai.shown.name + " · " + ai.shown.todayLabel + " " + ai.shown.unit + " today"))
-                            : "No usage yet"
-                    }
-                    Label {
-                        visible: ai.shown && (ai.shown.pace || "").length > 0
-                        width: parent.width
-                        color: card.secondary
-                        font.pixelSize: 12 * card.u
-                        wrapMode: Text.WordWrap
-                        text: ai.shown ? (ai.shown.pace || "") : ""
-                    }
-                    Column {
-                        width: parent.width
-                        spacing: 8 * card.u
-                        Repeater {
-                            model: Math.min(ai.tools.length, 4)
-                            delegate: Item {
-                                required property int index
-                                readonly property var row: ai.tools[index] || ({})
-                                readonly property bool on: ai.shown && row.id === ai.shown.id
-                                width: parent.width
-                                height: 22 * card.u
-                                AiMark {
-                                    anchors.left: parent.left
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: (row.with ? 24 : 14) * card.u; height: 14 * card.u
-                                    tool: row.id || "claude"
-                                    also: row.with || ""
-                                    ink: card.ink
-                                }
-                                Label {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: (row.with ? 30 : 20) * card.u
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 64 * card.u
-                                    text: row.name || ""
-                                    font.pixelSize: 11 * card.u
-                                    font.weight: on ? Font.DemiBold : Font.Normal
-                                    elide: Text.ElideRight
-                                }
-                                Item {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 88 * card.u
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: 52 * card.u
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    height: 6 * card.u
-                                    Rectangle {
-                                        anchors.fill: parent; radius: height / 2
-                                        color: Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.10)
+                        Column {
+                            width: parent.width; spacing: 3 * card.u
+                            Label {
+                                text: ai.shown ? (ai.shown.unit === "left" ? ai.pct(ai.shown.today) : ai.shown.todayLabel) : "0"
+                                font.pixelSize: 42 * card.u; font.weight: Font.Bold; font.letterSpacing: -1.2 * card.u
+                                font.features: { "tnum": 1 }; width: parent.width; color: card.containerInk
+                            }
+                            Label {
+                                width: parent.width; color: card.secondary; font.pixelSize: 11.5 * card.u; font.weight: Font.Medium
+                                text: ai.shown
+                                    ? (ai.shown.unit === "left"
+                                        ? (ai.shown.name + " · " + ai.pct(ai.shown.today) + " left"
+                                            + (ai.shown.weekLabel ? (" · " + ai.shown.weekLabel) : "")
+                                            + (ai.shown.detail ? (" · " + ai.shown.detail) : ""))
+                                        : (ai.shown.name + " · " + ai.shown.todayLabel + " " + ai.shown.unit + " today"))
+                                    : "No usage yet"
+                            }
+                            Label {
+                                visible: !!ai.shown && (ai.shown.pace || "").length > 0
+                                width: parent.width; color: card.secondary; font.pixelSize: 11 * card.u; wrapMode: Text.WordWrap
+                                text: ai.shown ? (ai.shown.pace || "") : ""
+                            }
+                        }
+                        Rectangle {
+                            width: parent.width; height: Math.max(104 * card.u, barCol.implicitHeight + 18 * card.u)
+                            radius: 18 * card.u; color: card.podFill
+                            Column {
+                                id: barCol; anchors.fill: parent; anchors.margins: 11 * card.u; spacing: 9 * card.u
+                                Repeater {
+                                    model: !parent.visible ? 0 : Math.min(ai.tools.length, 4)
+                                    delegate: Item {
+                                        required property int index
+                                        readonly property var row: ai.tools[index] || ({})
+                                        readonly property bool on: ai.shown && row.id === ai.shown.id
+                                        width: parent.width; height: 22 * card.u
+                                        AiMark {
+                                            anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                            width: (row.with ? 22 : 14) * card.u; height: 14 * card.u
+                                            tool: row.id || "claude"; also: row.with || ""; ink: card.ink
+                                        }
+                                        Label {
+                                            anchors.left: parent.left; anchors.leftMargin: (row.with ? 27 : 20) * card.u
+                                            anchors.verticalCenter: parent.verticalCenter; width: 84 * card.u
+                                            text: row.name || ""; font.pixelSize: 11 * card.u; font.weight: on ? Font.Bold : Font.Normal
+                                        }
+                                        Item {
+                                            anchors.left: parent.left; anchors.leftMargin: 112 * card.u
+                                            anchors.right: parent.right; anchors.rightMargin: 52 * card.u
+                                            anchors.verticalCenter: parent.verticalCenter; height: 7 * card.u
+                                            Rectangle { anchors.fill: parent; radius: height / 2; color: card.trackColor }
+                                            Rectangle {
+                                                width: parent.width * Math.max(0.05, Math.min(1,
+                                                    row.unit === "left" ? ((Number(row.today) || 0) / 100) : ((Number(row.today) || 0) / ai.peak)))
+                                                height: parent.height; radius: height / 2
+                                                color: on ? ai.quotaColor(row) : Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.42)
+                                            }
+                                        }
+                                        Label {
+                                            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 52 * card.u
+                                            horizontalAlignment: Text.AlignRight
+                                            text: row.unit === "left" ? ai.pct(row.today) : (row.todayLabel || "0")
+                                            color: on ? card.ink : card.secondary; font.pixelSize: 10.5 * card.u
+                                            font.weight: on ? Font.Bold : Font.Normal; font.features: { "tnum": 1 }
+                                        }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ai.pick(row.id || "") }
                                     }
-                                    Rectangle {
-                                        width: parent.width * Math.max(0.04, Math.min(1,
-                                            row.unit === "left"
-                                                ? ((Number(row.today) || 0) / 100)
-                                                : ((Number(row.today) || 0) / ai.peak)))
-                                        height: parent.height; radius: height / 2
-                                        color: on ? card.accent : Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.28)
-                                    }
-                                }
-                                Label {
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 64 * card.u
-                                    horizontalAlignment: Text.AlignRight
-                                    text: row.unit === "left" ? ai.pct(row.today) : (row.todayLabel || "0")
-                                    color: card.secondary
-                                    font.pixelSize: 11 * card.u
-                                    font.features: { "tnum": 1 }
-                                    elide: Text.ElideRight
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: ai.pick(row.id || "")
                                 }
                             }
                         }
@@ -1668,11 +2519,9 @@ Rectangle {
             }
         }
     }
-    }
-    }
 
     // =====================================================================================
-    // GITHUB — contribution grid, streak, today's commits
+    // GITHUB — Material You Contribution Tray, Streak Pill & Stat Pods
     // =====================================================================================
     Loader {
         anchors.fill: parent
@@ -1680,108 +2529,203 @@ Rectangle {
         sourceComponent: Component {
             Item {
                 id: gh
-                anchors.fill: parent
-                anchors.margins: card.pad
+                visible: card.kind === "github"
+                anchors.fill: parent; anchors.margins: card.pad
                 readonly property var ghData: (card.readings && card.readings.github) ? card.readings.github : ({})
                 readonly property var weeks: ghData.weeks || []
+                readonly property bool loading: !ghData.ok && !(ghData.error || "") && !(ghData.fetchedAt || "")
                 function cell(level) {
                     var n = Number(level) || 0;
-                    if (n <= 0) return Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.08);
-                    if (n === 1) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.28);
-                    if (n === 2) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.48);
-                    if (n === 3) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.72);
+                    if (n <= 0) return card.trackColor;
+                    if (n === 1) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.30);
+                    if (n === 2) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.52);
+                    if (n === 3) return Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.76);
                     return card.accent;
                 }
-                Column {
-                    anchors.fill: parent
-                    spacing: 8 * card.u
-                    Row {
-                        width: parent.width
-                        Text {
-                            text: "commit"
-                            font.family: "Material Symbols Outlined"
-                            font.pixelSize: 16 * card.u
-                            color: card.accent
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Item { width: 6 * card.u; height: 1 }
-                        Label {
-                            text: ghData.ok ? ("@" + (ghData.login || "github")) : "GitHub"
-                            font.pixelSize: 12 * card.u
-                            font.weight: Font.DemiBold
-                            color: card.ink
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Item { width: parent.width - x - streakLbl.width - 4 * card.u; height: 1 }
-                        Label {
-                            id: streakLbl
-                            text: ghData.ok ? ((ghData.streak || 0) + " day streak") : "offline"
-                            font.pixelSize: 11 * card.u
-                            color: card.secondary
-                            anchors.verticalCenter: parent.verticalCenter
+                ColumnLayout {
+                    anchors.fill: parent; spacing: 8 * card.u
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Header { icon: "commit"; text: ghData.ok ? ("@" + (ghData.login || "github")) : "GitHub" }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitWidth: stRow.implicitWidth + 14 * card.u; implicitHeight: 22 * card.u; radius: height / 2
+                            color: ghData.ok && (ghData.streak || 0) > 0 ? card.primaryContainer : card.wellFill
+                            Row {
+                                id: stRow; anchors.centerIn: parent; spacing: 4 * card.u
+                                Symbol {
+                                    visible: !!ghData.ok && (ghData.streak || 0) > 0
+                                    text: "local_fire_department"; font.pixelSize: 13 * card.u
+                                    color: card.accent; anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Label {
+                                    text: ghData.ok ? ((ghData.streak || 0) + "d") : (gh.loading ? "Syncing…" : "Offline")
+                                    font.pixelSize: 10.5 * card.u; font.weight: Font.Bold
+                                    color: ghData.ok ? card.containerInk : card.secondary
+                                    font.features: { "tnum": 1 }; anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
                         }
                     }
-                    Row {
-                        visible: card.cls !== "s"
-                        width: parent.width
-                        height: card.cls === "l" ? 118 * card.u : 72 * card.u
-                        spacing: 3 * card.u
-                        Repeater {
-                            model: gh.weeks
-                            delegate: Column {
-                                required property var modelData
-                                spacing: 3 * card.u
-                                Repeater {
-                                    model: modelData
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        width: card.cls === "l" ? 14 * card.u : 10 * card.u
-                                        height: width
-                                        radius: Math.max(2 * card.u, width * 0.22)
-                                        color: gh.cell(modelData.level)
+                    // Heatmap recessed inside a tonal well
+                    Rectangle {
+                        visible: card.cls !== "s" && gh.weeks.length > 0
+                        Layout.fillWidth: true
+                        Layout.fillHeight: card.cls === "m"
+                        Layout.preferredHeight: card.cls === "l" ? 132 * card.u : 68 * card.u
+                        radius: 14 * card.u; color: card.wellFill; clip: true
+                        Row {
+                            anchors.centerIn: parent; spacing: (card.cls === "l" ? 3 : 2.5) * card.u
+                            Repeater {
+                                model: !parent.visible ? 0 : gh.weeks
+                                delegate: Column {
+                                    required property var modelData
+                                    spacing: (card.cls === "l" ? 3 : 2.2) * card.u
+                                    Repeater {
+                                        model: !parent.visible ? 0 : modelData
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            width: (card.cls === "l" ? 13 : 6.4) * card.u; height: width
+                                            radius: Math.max(1.8 * card.u, width * 0.28)
+                                            color: gh.cell(modelData.level)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    Row {
-                        width: parent.width
-                        spacing: 16 * card.u
-                        Column {
-                            Label { text: String(ghData.today || 0); font.pixelSize: (card.cls === "s" ? 28 : 22) * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                            Label { text: "today"; font.pixelSize: 11 * card.u; color: card.secondary }
-                        }
-                        Column {
-                            visible: card.cls !== "s"
-                            Label { text: String(ghData.year || 0); font.pixelSize: 22 * card.u; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                            Label { text: "this year"; font.pixelSize: 11 * card.u; color: card.secondary }
-                        }
-                        Column {
-                            visible: card.cls === "l" && (ghData.repos || []).length
-                            Label {
-                                text: {
-                                    var repos = ghData.repos || [];
-                                    var bad = 0;
-                                    for (var i = 0; i < repos.length; i++) if (repos[i].ci === "fail") bad++;
-                                    return bad ? (bad + " failing") : ((repos.length) + " watched");
+                    Item { visible: card.cls === "s"; Layout.fillHeight: true }
+                    // Stat pods
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 7 * card.u
+                        Rectangle {
+                            Layout.fillWidth: true; Layout.preferredHeight: (card.cls === "s" ? 68 : 42) * card.u
+                            radius: 14 * card.u; color: card.cls === "s" ? card.primaryContainer : card.wellFill
+                            Column {
+                                anchors.left: parent.left; anchors.leftMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter; spacing: -1 * card.u
+                                Label {
+                                    text: String(ghData.today || 0)
+                                    font.pixelSize: (card.cls === "s" ? 32 : 17.5) * card.u; font.weight: Font.Bold
+                                    color: card.cls === "s" ? card.containerInk : card.ink; font.features: { "tnum": 1 }
                                 }
-                                font.pixelSize: 22 * card.u; font.weight: Font.DemiBold
-                                color: {
-                                    var repos = ghData.repos || [];
-                                    for (var i = 0; i < repos.length; i++) if (repos[i].ci === "fail") return card.crit;
-                                    return card.ink;
+                                Label { text: "Today"; font.pixelSize: 9.5 * card.u; color: card.secondary }
+                            }
+                        }
+                        Rectangle {
+                            visible: card.cls !== "s"
+                            Layout.fillWidth: true; Layout.preferredHeight: 42 * card.u
+                            radius: 14 * card.u; color: card.wellFill
+                            Column {
+                                anchors.left: parent.left; anchors.leftMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter; spacing: -1 * card.u
+                                Label { text: String(ghData.year || 0); font.pixelSize: 17.5 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 } }
+                                Label { text: "This year"; font.pixelSize: 9.5 * card.u; color: card.secondary }
+                            }
+                        }
+                        Rectangle {
+                            visible: card.cls === "l" && (ghData.repos || []).length > 0
+                            Layout.fillWidth: true; Layout.preferredHeight: 42 * card.u
+                            radius: 14 * card.u; color: card.wellFill
+                            Column {
+                                anchors.left: parent.left; anchors.leftMargin: 10 * card.u; anchors.verticalCenter: parent.verticalCenter; spacing: -1 * card.u
+                                Label {
+                                    text: {
+                                        var repos = ghData.repos || [], bad = 0;
+                                        for (var i = 0; i < repos.length; i++) if (repos[i].ci === "fail") bad++;
+                                        return bad ? (bad + " fail") : (repos.length + " ok");
+                                    }
+                                    font.pixelSize: 16.5 * card.u; font.weight: Font.Bold
+                                    color: {
+                                        var repos = ghData.repos || [];
+                                        for (var i = 0; i < repos.length; i++) if (repos[i].ci === "fail") return card.crit;
+                                        return card.ok;
+                                    }
+                                }
+                                Label { text: "CI status"; font.pixelSize: 9.5 * card.u; color: card.secondary }
+                            }
+                        }
+                    }
+                    // Large: watched repositories list or recent weekly activity spark bars
+                    Rectangle {
+                        visible: card.cls === "l" && !!ghData.ok && ((ghData.repos || []).length > 0 || gh.weeks.length > 0)
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        radius: 16 * card.u; color: card.wellFill
+                        // Watched repos when configured
+                        Column {
+                            visible: (ghData.repos || []).length > 0
+                            anchors.fill: parent; anchors.margins: 10 * card.u; spacing: 6 * card.u
+                            Label { text: "Watched repositories"; color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold }
+                            Repeater {
+                                model: !parent.visible ? 0 : (ghData.repos || []).slice(0, 3)
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: parent.width; height: 26 * card.u; radius: 10 * card.u; color: card.podFill
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 9 * card.u; anchors.rightMargin: 9 * card.u; spacing: 7 * card.u
+                                        Rectangle {
+                                            implicitWidth: 7 * card.u; implicitHeight: 7 * card.u; radius: 4 * card.u
+                                            color: modelData.ci === "ok" ? card.ok : (modelData.ci === "fail" ? card.crit : (modelData.ci === "running" ? card.warn : card.secondary))
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true; text: modelData.repo || "Repository"
+                                            font.pixelSize: 11 * card.u; font.weight: Font.Medium; elide: Text.ElideMiddle
+                                        }
+                                        Label {
+                                            visible: modelData.prs !== undefined
+                                            text: (modelData.prs || 0) + " PR"
+                                            color: card.secondary; font.pixelSize: 10 * card.u; font.features: { "tnum": 1 }
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent; enabled: !!(modelData.url)
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: if (modelData.url) Quickshell.execDetached(["xdg-open", modelData.url])
+                                    }
                                 }
                             }
-                            Label { text: "CI / PRs"; font.pixelSize: 11 * card.u; color: card.secondary }
+                        }
+                        // Fallback: recent 10-week momentum bars derived directly from contribution grid
+                        ColumnLayout {
+                            visible: (ghData.repos || []).length === 0 && gh.weeks.length > 0
+                            anchors.fill: parent; anchors.margins: 10 * card.u; spacing: 6 * card.u
+                            Label { text: "Weekly rhythm"; color: card.secondary; font.pixelSize: 10 * card.u; font.weight: Font.DemiBold }
+                            RowLayout {
+                                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 5 * card.u
+                                readonly property var totals: {
+                                    var w = gh.weeks.slice(-10), out = [];
+                                    for (var i = 0; i < w.length; i++) {
+                                        var s = 0;
+                                        for (var j = 0; j < w[i].length; j++) s += (Number(w[i][j].level) || 0);
+                                        out.push(s);
+                                    }
+                                    return out;
+                                }
+                                readonly property real peakW: {
+                                    var m = 1;
+                                    for (var i = 0; i < totals.length; i++) m = Math.max(m, totals[i]);
+                                    return m;
+                                }
+                                Repeater {
+                                    model: !parent.visible ? 0 : parent.totals.length
+                                    delegate: Item {
+                                        required property int index
+                                        readonly property real frac: (parent.totals[index] || 0) / parent.peakW
+                                        Layout.fillWidth: true; Layout.fillHeight: true
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                            height: Math.max(5 * card.u, parent.height * parent.frac)
+                                            radius: 6 * card.u
+                                            color: index === parent.parent.totals.length - 1 ? card.accent : Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.32 + 0.45 * parent.frac)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Label {
                         visible: !ghData.ok
-                        width: parent.width
-                        wrapMode: Text.WordWrap
-                        text: ghData.error || "gh auth login, or token in ~/.config/sea-shell/github-token"
-                        font.pixelSize: 11 * card.u
-                        color: card.secondary
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        text: ghData.error || (gh.loading ? "Syncing GitHub activity…" : "Sign in with gh auth login")
+                        font.pixelSize: 10.5 * card.u; color: card.secondary
                     }
                 }
             }
@@ -1789,63 +2733,161 @@ Rectangle {
     }
 
     // =====================================================================================
-    // POMODORO — desktop face for the bar timer
+    // POMODORO — Material You Expressive Focus Ring & Cycle Dots
     // =====================================================================================
     Loader {
         anchors.fill: parent
         active: card.kind === "pomodoro"
         sourceComponent: Component {
             Item {
-                anchors.fill: parent
-                anchors.margins: card.pad
+                id: pomoRoot
+                visible: card.kind === "pomodoro"
+                anchors.fill: parent; anchors.margins: card.pad
                 readonly property var t: (card.readings && card.readings.timer) ? card.readings.timer : ({})
                 readonly property bool on: !!t.running
-                readonly property real share: t.total > 0 ? Math.max(0, Math.min(1, t.remain / t.total)) : 0
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 10 * card.u
-                    width: parent.width
+                readonly property bool isBreak: t.phase === "break" || t.phase === "long"
+                readonly property color ringTone: isBreak ? card.ok : card.accent
+                readonly property real share: t.total > 0 ? Math.max(0, Math.min(1, t.remain / t.total)) : (on ? 0 : 1)
+                readonly property int doneRounds: Number(t.done) || 0
+
+                // Small & Large: centered vertical stack; Medium: expressive side-by-side layout
+                RowLayout {
+                    visible: card.cls === "m"
+                    anchors.fill: parent; spacing: 14 * card.u
                     Item {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, 100 * card.u); height: width
+                        id: mRing
+                        Layout.preferredWidth: 118 * card.u; Layout.preferredHeight: 118 * card.u
+                        Layout.alignment: Qt.AlignVCenter
+                        Rectangle {
+                            anchors.centerIn: parent; width: parent.width - 20 * card.u; height: width; radius: width / 2
+                            color: card.wellFill
+                        }
                         Shape {
-                            anchors.fill: parent
-                            preferredRendererType: Shape.CurveRenderer
+                            anchors.fill: parent; preferredRendererType: Shape.CurveRenderer
                             ShapePath {
-                                strokeColor: Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.12)
-                                strokeWidth: 8 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                PathAngleArc { centerX: parent.width / 2; centerY: parent.height / 2
-                                    radiusX: parent.width / 2 - 6 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
+                                strokeColor: card.trackColor; strokeWidth: 9 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                PathAngleArc {
+                                    centerX: mRing.width / 2; centerY: mRing.height / 2
+                                    radiusX: mRing.width / 2 - 5 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360
+                                }
                             }
                             ShapePath {
-                                strokeColor: (t.phase === "break" || t.phase === "long") ? card.ok : card.accent
-                                strokeWidth: 8 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                                PathAngleArc { centerX: parent.width / 2; centerY: parent.height / 2
-                                    radiusX: parent.width / 2 - 6 * card.u; radiusY: radiusX
-                                    startAngle: -90; sweepAngle: 360 * share }
+                                strokeColor: pomoRoot.ringTone; strokeWidth: 9 * card.u; fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                PathAngleArc {
+                                    centerX: mRing.width / 2; centerY: mRing.height / 2
+                                    radiusX: mRing.width / 2 - 5 * card.u; radiusY: radiusX
+                                    startAngle: -90; sweepAngle: 360 * pomoRoot.share
+                                }
                             }
                         }
                         Label {
                             anchors.centerIn: parent
-                            text: on ? (t.text || "") : "25:00"
-                            font.pixelSize: 22 * card.u
-                            font.weight: Font.DemiBold
-                            font.features: { "tnum": 1 }
+                            text: pomoRoot.on ? (pomoRoot.t.text || "") : "25:00"
+                            font.pixelSize: 24 * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
                         }
                     }
-                    Label {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: on ? (t.pomo ? (t.phase === "focus" ? "Focus" : (t.phase === "long" ? "Long break" : "Break")) : "Timer")
-                                 : "Pomodoro"
-                        font.pixelSize: 12 * card.u
-                        color: card.secondary
+                    Column {
+                        Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 7 * card.u
+                        Header {
+                            icon: pomoRoot.isBreak ? "self_improvement" : "timer"
+                            text: pomoRoot.on ? (pomoRoot.t.pomo ? (pomoRoot.t.phase === "focus" ? "Focus" : (pomoRoot.t.phase === "long" ? "Long break" : "Break")) : "Timer") : "Pomodoro"
+                            tint: pomoRoot.ringTone
+                        }
+                        Label {
+                            text: pomoRoot.on ? "Stay in the flow" : "Ready for a focus block"
+                            font.pixelSize: 13 * card.u; font.weight: Font.DemiBold; width: parent.width
+                        }
+                        // 4-dot cycle progress strip
+                        Row {
+                            spacing: 6 * card.u
+                            Repeater {
+                                model: !parent.visible ? 0 : 4
+                                delegate: Rectangle {
+                                    required property int index
+                                    readonly property bool filled: index < (pomoRoot.doneRounds % 4)
+                                    readonly property bool current: pomoRoot.on && index === (pomoRoot.doneRounds % 4)
+                                    width: current ? 20 * card.u : 9 * card.u; height: 9 * card.u; radius: height / 2
+                                    color: (filled || current) ? pomoRoot.ringTone : card.trackColor
+                                }
+                            }
+                        }
+                        Label {
+                            text: "Session " + (pomoRoot.doneRounds + 1)
+                            color: card.secondary; font.pixelSize: 10.5 * card.u; font.features: { "tnum": 1 }
+                        }
                     }
-                    Label {
-                        visible: card.cls !== "s" && t.pomo
+                }
+
+                // Small & Large
+                Column {
+                    visible: card.cls !== "m"
+                    anchors.centerIn: parent; spacing: (card.cls === "l" ? 14 : 8) * card.u; width: parent.width
+                    Item {
+                        id: pRing
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: "Session " + ((t.done || 0) + (t.phase === "focus" ? 1 : 0))
-                        font.pixelSize: 11 * card.u
-                        color: card.secondary
+                        width: Math.min(parent.width, (card.cls === "l" ? 176 : 102) * card.u); height: width
+                        Rectangle {
+                            anchors.centerIn: parent; width: parent.width - (card.cls === "l" ? 26 : 18) * card.u
+                            height: width; radius: width / 2; color: card.wellFill
+                        }
+                        Shape {
+                            anchors.fill: parent; preferredRendererType: Shape.CurveRenderer
+                            ShapePath {
+                                strokeColor: card.trackColor; strokeWidth: (card.cls === "l" ? 12 : 9) * card.u
+                                fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                PathAngleArc {
+                                    centerX: pRing.width / 2; centerY: pRing.height / 2
+                                    radiusX: pRing.width / 2 - 7 * card.u; radiusY: radiusX; startAngle: 0; sweepAngle: 360
+                                }
+                            }
+                            ShapePath {
+                                strokeColor: pomoRoot.ringTone; strokeWidth: (card.cls === "l" ? 12 : 9) * card.u
+                                fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                                PathAngleArc {
+                                    centerX: pRing.width / 2; centerY: pRing.height / 2
+                                    radiusX: pRing.width / 2 - 7 * card.u; radiusY: radiusX
+                                    startAngle: -90; sweepAngle: 360 * pomoRoot.share
+                                }
+                            }
+                        }
+                        Column {
+                            anchors.centerIn: parent; spacing: 0
+                            Label {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: pomoRoot.on ? (pomoRoot.t.text || "") : "25:00"
+                                font.pixelSize: (card.cls === "l" ? 36 : 21) * card.u; font.weight: Font.Bold; font.features: { "tnum": 1 }
+                            }
+                            Label {
+                                visible: card.cls === "l"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: "Session " + (pomoRoot.doneRounds + 1)
+                                color: card.secondary; font.pixelSize: 11 * card.u
+                            }
+                        }
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: phL.implicitWidth + 18 * card.u; height: 22 * card.u; radius: height / 2
+                        color: card.pillBg
+                        Label {
+                            id: phL; anchors.centerIn: parent
+                            text: pomoRoot.on ? (pomoRoot.t.pomo ? (pomoRoot.t.phase === "focus" ? "Focus" : (pomoRoot.t.phase === "long" ? "Long break" : "Break")) : "Timer") : "Pomodoro"
+                            font.pixelSize: 10.5 * card.u; font.weight: Font.DemiBold; color: pomoRoot.ringTone
+                        }
+                    }
+                    Row {
+                        visible: card.cls === "l"
+                        anchors.horizontalCenter: parent.horizontalCenter; spacing: 7 * card.u
+                        Repeater {
+                            model: !parent.visible ? 0 : 4
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property bool filled: index < (pomoRoot.doneRounds % 4)
+                                readonly property bool current: pomoRoot.on && index === (pomoRoot.doneRounds % 4)
+                                width: current ? 24 * card.u : 10 * card.u; height: 10 * card.u; radius: height / 2
+                                color: (filled || current) ? pomoRoot.ringTone : card.trackColor
+                            }
+                        }
                     }
                 }
             }
@@ -1853,57 +2895,66 @@ Rectangle {
     }
 
     // =====================================================================================
-    // CLIPBOARD — recent clips (+ OCR grabs when marked)
+    // CLIPBOARD — Material You Tonal Clip Cards
     // =====================================================================================
     Loader {
         anchors.fill: parent
         active: card.kind === "clipboard"
         sourceComponent: Component {
             Item {
-                anchors.fill: parent
-                anchors.margins: card.pad
+                visible: card.kind === "clipboard"
+                anchors.fill: parent; anchors.margins: card.pad
                 readonly property var clips: (card.readings && card.readings.clips) ? card.readings.clips : []
                 Column {
-                    anchors.fill: parent
-                    spacing: 8 * card.u
-                    Row {
+                    anchors.fill: parent; spacing: 7 * card.u
+                    RowLayout {
                         width: parent.width
-                        Text { text: "content_paste"; font.family: "Material Symbols Outlined"; font.pixelSize: 16 * card.u; color: card.accent; anchors.verticalCenter: parent.verticalCenter }
-                        Item { width: 6 * card.u; height: 1 }
-                        Label { text: "Clipboard"; font.pixelSize: 12 * card.u; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                        Item { width: parent.width - x - countLbl.width; height: 1 }
-                        Label { id: countLbl; text: String(clips.length); font.pixelSize: 11 * card.u; color: card.secondary; anchors.verticalCenter: parent.verticalCenter }
+                        Header { icon: "content_paste"; text: "Clipboard" }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitWidth: Math.max(22 * card.u, clCnt.implicitWidth + 12 * card.u)
+                            implicitHeight: 22 * card.u; radius: height / 2; color: card.wellFill
+                            Label {
+                                id: clCnt; anchors.centerIn: parent; text: String(clips.length)
+                                font.pixelSize: 10 * card.u; font.weight: Font.Bold; color: card.secondary; font.features: { "tnum": 1 }
+                            }
+                        }
                     }
                     Repeater {
-                        model: clips.slice(0, card.cls === "l" ? 6 : (card.cls === "m" ? 4 : 2))
+                        model: !parent.visible ? 0 : clips.slice(0, card.cls === "l" ? 7 : (card.cls === "m" ? 3 : 2))
                         delegate: Rectangle {
                             required property var modelData
-                            width: parent.width
-                            height: 28 * card.u
-                            radius: 8 * card.u
-                            color: Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.05)
+                            required property int index
+                            width: parent.width; height: (card.cls === "s" ? 44 : 34) * card.u
+                            radius: 13 * card.u; color: index === 0 ? card.pillBg : card.wellFill
                             Row {
-                                anchors.fill: parent; anchors.margins: 6 * card.u; spacing: 6 * card.u
-                                Text {
-                                    text: modelData.ocr ? "document_scanner" : (modelData.img ? "image" : "notes")
-                                    font.family: "Material Symbols Outlined"; font.pixelSize: 14 * card.u
-                                    color: card.secondary; anchors.verticalCenter: parent.verticalCenter
+                                anchors.fill: parent; anchors.margins: 6 * card.u; spacing: 7 * card.u
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 22 * card.u; height: width; radius: 8 * card.u
+                                    color: modelData.ocr ? card.seaWash : card.podFill
+                                    Symbol {
+                                        anchors.centerIn: parent
+                                        text: modelData.ocr ? "document_scanner" : (modelData.img ? "image" : "notes")
+                                        font.pixelSize: 13 * card.u
+                                        color: modelData.ocr ? card.seaTone : (index === 0 ? card.accent : card.secondary)
+                                    }
                                 }
                                 Label {
-                                    width: parent.width - 24 * card.u
+                                    width: parent.width - 30 * card.u
                                     text: modelData.text || ""
-                                    font.pixelSize: 11 * card.u
-                                    elide: Text.ElideRight
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.pixelSize: 11 * card.u; font.weight: index === 0 ? Font.DemiBold : Font.Normal
+                                    wrapMode: card.cls === "s" ? Text.WordWrap : Text.NoWrap
+                                    maximumLineCount: card.cls === "s" ? 2 : 1
+                                    elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter
                                 }
                             }
                         }
                     }
-                    Label {
+                    Rectangle {
                         visible: clips.length === 0
-                        text: "History is empty"
-                        font.pixelSize: 11 * card.u
-                        color: card.secondary
+                        width: parent.width; height: 48 * card.u; radius: 14 * card.u; color: card.wellFill
+                        Label { anchors.centerIn: parent; text: "History is empty"; font.pixelSize: 11 * card.u; color: card.secondary }
                     }
                 }
             }
@@ -1911,9 +2962,10 @@ Rectangle {
     }
 
     // =====================================================================================
-    // TIDE POOL — ambient sysmonitor as a rock pool (janky on purpose)
-    // Water = battery · chop = CPU · fish = network · bubbles = notifs/bottles · crab hides
-    // when mic/camera is live. Click opens the dashboard.
+    // TIDE POOL — Sea-Shell's Signature Living Rock Pool (Tok v2 Coastal Telemetry Basin)
+    // Water level = Battery · Wave chop & sea state = CPU load · Fish speed = Network
+    // Bubbles = Notifications/Bottles · Hermit crab = Privacy (tucks in when mic/cam live).
+    // Click opens the dashboard.
     // =====================================================================================
     Loader {
         anchors.fill: parent
@@ -1921,14 +2973,24 @@ Rectangle {
         sourceComponent: Component {
             Item {
                 id: pool
+                visible: card.kind === "tide"
                 anchors.fill: parent
-                anchors.margins: card.pad * 0.4
                 readonly property var r: card.readings || ({})
-                readonly property real bat: Math.max(0.08, Math.min(1, (Number(r.batPct) || 100) / 100))
-                readonly property real cpu: Math.max(0, Math.min(1, (Number(r.cpu) || 0) / 100))
-                readonly property real net: Math.max(0, Math.min(1, ((Number(r.netRx) || 0) + (Number(r.netTx) || 0)) / 500000))
+                readonly property real batPctNum: (r.batPct !== undefined && r.batPct !== null) ? Number(r.batPct) : 100
+                readonly property real bat: Math.max(0.16, Math.min(1, pool.batPctNum / 100))
+                readonly property real cpuPctNum: Math.max(0, Math.min(100, Number(r.cpu) || 0))
+                readonly property real cpu: pool.cpuPctNum / 100
+                readonly property real netBps: (Number(r.netRx) || 0) + (Number(r.netTx) || 0)
+                readonly property real net: Math.max(0, Math.min(1, pool.netBps / 500000))
                 readonly property int bubbles: Math.min(10, (Number(r.noteCount) || 0) + (Number(r.bottles) || 0))
                 readonly property bool hide: !!r.privacy
+                readonly property string seaState: pool.cpuPctNum >= 75 ? "High CPU" : (pool.cpuPctNum >= 40 ? "Active" : "Calm")
+                readonly property color stateTone: pool.cpuPctNum >= 75 ? card.crit : (pool.cpuPctNum >= 40 ? card.warn : card.ok)
+                function fmtNet(b) {
+                    if (b < 1024) return "Idle";
+                    if (b < 1048576) return Math.round(b / 1024) + "K/s";
+                    return (b / 1048576).toFixed(1) + "M/s";
+                }
                 property real t: 0
                 property var fish: []
                 property var foam: []
@@ -1936,40 +2998,38 @@ Rectangle {
                 Component.onCompleted: {
                     var f = [], n = card.cls === "s" ? 2 : (card.cls === "l" ? 5 : 3);
                     for (var i = 0; i < n; i++)
-                        f.push({ x: 0.15 + Math.random() * 0.7, y: 0.45 + Math.random() * 0.35,
-                                 s: 0.7 + Math.random() * 0.6, dir: Math.random() > 0.5 ? 1 : -1, phase: Math.random() * 6.28 });
+                        f.push({ x: 0.16 + Math.random() * 0.68, y: 0.44 + Math.random() * 0.28,
+                                 s: 0.78 + Math.random() * 0.44, dir: Math.random() > 0.5 ? 1 : -1, phase: Math.random() * 6.28 });
                     pool.fish = f;
                     var b = [];
-                    for (var j = 0; j < 8; j++)
-                        b.push({ x: 0.2 + Math.random() * 0.6, y: 1, life: Math.random() });
+                    for (var j = 0; j < 10; j++)
+                        b.push({ x: 0.16 + Math.random() * 0.68, y: 0.95, life: Math.random() });
                     pool.foam = b;
                 }
 
                 Timer {
-                    interval: card.reducedMotion ? 200 : 40
+                    interval: card.reducedMotion ? 220 : 25
                     repeat: true
                     running: card.active && card.visible && card.kind === "tide"
                     onTriggered: {
-                        pool.t += 0.045 + pool.cpu * 0.08;
-                        var f = pool.fish.slice(), speed = 0.0025 + pool.net * 0.012;
+                        pool.t += 0.036 + pool.cpu * 0.072;
+                        var f = pool.fish, speed = 0.0020 + pool.net * 0.0095;
                         for (var i = 0; i < f.length; i++) {
                             f[i].x += f[i].dir * speed * f[i].s;
-                            f[i].y = 0.42 + 0.08 * Math.sin(pool.t * 1.4 + f[i].phase) + pool.cpu * 0.04 * Math.sin(pool.t * 3 + i);
-                            if (f[i].x > 0.92) { f[i].x = 0.92; f[i].dir = -1; }
-                            if (f[i].x < 0.08) { f[i].x = 0.08; f[i].dir = 1; }
+                            f[i].y = 0.44 + 0.065 * Math.sin(pool.t * 1.3 + f[i].phase) + pool.cpu * 0.03 * Math.sin(pool.t * 2.8 + i);
+                            if (f[i].x > 0.89) { f[i].x = 0.89; f[i].dir = -1; }
+                            if (f[i].x < 0.11) { f[i].x = 0.11; f[i].dir = 1; }
                         }
-                        pool.fish = f;
-                        var b = pool.foam.slice(), n = pool.bubbles;
+                        var b = pool.foam, n = pool.bubbles;
                         for (var j = 0; j < b.length; j++) {
-                            if (j >= n) { b[j].y = 1.2; continue; }
-                            b[j].y -= 0.012 + pool.cpu * 0.01;
-                            b[j].x += 0.002 * Math.sin(pool.t * 2 + j);
-                            if (b[j].y < (1 - pool.bat) + 0.05) {
-                                b[j].y = 0.92 + Math.random() * 0.08;
-                                b[j].x = 0.18 + Math.random() * 0.64;
+                            if (j >= n) { b[j].y = 1.25; continue; }
+                            b[j].y -= 0.0085 + pool.cpu * 0.008;
+                            b[j].x += 0.0014 * Math.sin(pool.t * 2.1 + j);
+                            if (b[j].y < (1 - pool.bat * 0.72) + 0.06) {
+                                b[j].y = 0.88 + Math.random() * 0.08;
+                                b[j].x = 0.16 + Math.random() * 0.68;
                             }
                         }
-                        pool.foam = b;
                         poolCanvas.requestPaint();
                     }
                 }
@@ -1981,137 +3041,327 @@ Rectangle {
                         var ctx = getContext("2d");
                         var w = width, h = height;
                         ctx.clearRect(0, 0, w, h);
+                        if (w <= 6 || h <= 6) return;
 
-                        // rock rim
-                        var rr = Math.min(28, 18 * card.u);
-                        ctx.beginPath();
-                        ctx.moveTo(rr, 0); ctx.lineTo(w - rr, 0);
-                        ctx.quadraticCurveTo(w, 0, w, rr); ctx.lineTo(w, h - rr);
-                        ctx.quadraticCurveTo(w, h, w - rr, h); ctx.lineTo(rr, h);
-                        ctx.quadraticCurveTo(0, h, 0, h - rr); ctx.lineTo(0, rr);
-                        ctx.quadraticCurveTo(0, 0, rr, 0); ctx.closePath();
-                        ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.14);
-                        ctx.fill();
+                        function roundRectPath(x, y, rw, rh, rad) {
+                            var r = Math.min(rad, rw * 0.5, rh * 0.5);
+                            ctx.beginPath();
+                            ctx.moveTo(x + r, y);
+                            ctx.lineTo(x + rw - r, y); ctx.quadraticCurveTo(x + rw, y, x + rw, y + r);
+                            ctx.lineTo(x + rw, y + rh - r); ctx.quadraticCurveTo(x + rw, y + rh, x + rw - r, y + rh);
+                            ctx.lineTo(x + r, y + rh); ctx.quadraticCurveTo(x, y + rh, x, y + rh - r);
+                            ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+                            ctx.closePath();
+                        }
 
-                        // inner basin
-                        var m = 7 * card.u;
-                        ctx.beginPath();
-                        ctx.moveTo(m + rr * 0.5, m); ctx.lineTo(w - m - rr * 0.5, m);
-                        ctx.quadraticCurveTo(w - m, m, w - m, m + rr * 0.5);
-                        ctx.lineTo(w - m, h - m - rr * 0.5);
-                        ctx.quadraticCurveTo(w - m, h - m, w - m - rr * 0.5, h - m);
-                        ctx.lineTo(m + rr * 0.5, h - m);
-                        ctx.quadraticCurveTo(m, h - m, m, h - m - rr * 0.5);
-                        ctx.lineTo(m, m + rr * 0.5);
-                        ctx.quadraticCurveTo(m, m, m + rr * 0.5, m);
-                        ctx.closePath();
-                        ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.06);
-                        ctx.fill();
+                        // Edge-to-edge concentric clipping (no chunky white rim!)
+                        var rr = Math.max(12, card.radius);
+                        roundRectPath(0, 0, w, h, rr);
                         ctx.save();
                         ctx.clip();
 
-                        var waterTop = m + (h - 2 * m) * (1 - pool.bat);
-                        var amp = (3 + pool.cpu * 10) * card.u;
-                        ctx.beginPath();
-                        ctx.moveTo(m, h - m);
-                        ctx.lineTo(m, waterTop);
-                        for (var x = 0; x <= w - 2 * m; x += 4) {
-                            var wx = m + x;
-                            var wy = waterTop + Math.sin(pool.t * 2.2 + x * 0.045) * amp
-                                   + Math.sin(pool.t * 3.7 + x * 0.09) * amp * 0.35;
-                            ctx.lineTo(wx, wy);
+                        // Atmospheric sky / air wash above waterline (transparent on Clear mode)
+                        if (card.fill > 0.05) {
+                            var skyG = ctx.createLinearGradient(0, 0, 0, h * 0.65);
+                            skyG.addColorStop(0, Qt.rgba(card.surfLow.r, card.surfLow.g, card.surfLow.b, 0.50 * card.fill));
+                            skyG.addColorStop(1, Qt.rgba(card.primaryContainer.r, card.primaryContainer.g, card.primaryContainer.b, 0.35 * card.fill));
+                            ctx.fillStyle = skyG;
+                            ctx.fillRect(0, 0, w, h);
                         }
-                        ctx.lineTo(w - m, h - m);
-                        ctx.closePath();
-                        var g = ctx.createLinearGradient(0, waterTop, 0, h);
-                        g.addColorStop(0, Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.35));
-                        g.addColorStop(1, Qt.rgba(card.accent.r * 0.4, card.accent.g * 0.55, card.accent.b * 0.9, 0.72));
-                        ctx.fillStyle = g;
+
+                        // Water level maps battery 15%..100% into a pleasing visual band (always leaves room for top header)
+                        var topFloor = card.cls === "s" ? h * 0.24 : h * 0.28;
+                        var botFloor = card.cls === "s" ? h * 0.78 : h * 0.68;
+                        var waterTop = botFloor - (botFloor - topFloor) * pool.bat;
+                        var amp = (2.6 + pool.cpu * 9.5) * card.u;
+                        var isHot = pool.cpuPctNum >= 75;
+
+                        // Back ocean swell (seaTone harmony)
+                        ctx.beginPath();
+                        ctx.moveTo(0, h);
+                        ctx.lineTo(0, waterTop - 4 * card.u);
+                        for (var x0 = 0; x0 <= w; x0 += 5) {
+                            var wy0 = waterTop - 4 * card.u + Math.sin(pool.t * 1.6 + x0 * 0.032 + 2.0) * amp * 0.85;
+                            ctx.lineTo(x0, wy0);
+                        }
+                        ctx.lineTo(w, h); ctx.closePath();
+                        ctx.fillStyle = isHot
+                            ? Qt.rgba(card.warn.r, card.warn.g, card.warn.b, 0.24)
+                            : Qt.rgba(card.seaTone.r, card.seaTone.g, card.seaTone.b, 0.30);
                         ctx.fill();
 
-                        // fish
-                        for (var i = 0; i < pool.fish.length; i++) {
-                            var f = pool.fish[i];
-                            var fx = m + f.x * (w - 2 * m);
-                            var fy = m + f.y * (h - 2 * m);
-                            if (fy < waterTop + 4) continue;
-                            var fs = (5 + 4 * f.s) * card.u;
-                            ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.55);
+                        // Front primary swell body
+                        ctx.beginPath();
+                        ctx.moveTo(0, h);
+                        var firstY = waterTop + Math.sin(pool.t * 2.1) * amp;
+                        ctx.lineTo(0, firstY);
+                        for (var x = 0; x <= w; x += 5) {
+                            var wy = waterTop + Math.sin(pool.t * 2.1 + x * 0.040) * amp
+                                   + Math.sin(pool.t * 3.5 + x * 0.085) * amp * 0.28;
+                            ctx.lineTo(x, wy);
+                        }
+                        ctx.lineTo(w, h); ctx.closePath();
+                        var wg = ctx.createLinearGradient(0, waterTop, 0, h);
+                        if (isHot) {
+                            wg.addColorStop(0, Qt.rgba(card.warn.r, card.warn.g, card.warn.b, 0.46));
+                            wg.addColorStop(0.55, Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.60));
+                            wg.addColorStop(1, Qt.rgba(card.accent.r * 0.38, card.accent.g * 0.48, card.accent.b * 0.76, 0.88));
+                        } else {
+                            wg.addColorStop(0, Qt.rgba(card.seaTone.r, card.seaTone.g, card.seaTone.b, 0.46));
+                            wg.addColorStop(0.55, Qt.rgba(card.accent.r, card.accent.g, card.accent.b, 0.62));
+                            wg.addColorStop(1, Qt.rgba(card.accent.r * 0.34, card.accent.g * 0.50, card.accent.b * 0.78, 0.88));
+                        }
+                        ctx.fillStyle = wg;
+                        ctx.fill();
+
+                        // Crisp seafoam crest highlight along the front wave
+                        ctx.beginPath();
+                        for (var xc = 0; xc <= w; xc += 5) {
+                            var wyc = waterTop + Math.sin(pool.t * 2.1 + xc * 0.040) * amp
+                                    + Math.sin(pool.t * 3.5 + xc * 0.085) * amp * 0.28;
+                            if (xc === 0) ctx.moveTo(xc, wyc);
+                            else ctx.lineTo(xc, wyc);
+                        }
+                        ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.44);
+                        ctx.lineWidth = 1.6 * card.u;
+                        ctx.stroke();
+
+                        // Soft underwater caustic light rays
+                        for (var rIdx = 0; rIdx < 3; rIdx++) {
+                            var rx = w * (0.20 + rIdx * 0.28) + Math.sin(pool.t * 0.6 + rIdx * 1.7) * 8 * card.u;
+                            var rayG = ctx.createLinearGradient(rx, waterTop, rx + 18 * card.u, h);
+                            rayG.addColorStop(0, Qt.rgba(1, 1, 1, 0.11));
+                            rayG.addColorStop(1, Qt.rgba(1, 1, 1, 0.0));
+                            ctx.fillStyle = rayG;
                             ctx.beginPath();
-                            ctx.ellipse(fx - fs, fy - fs * 0.45, fs * 2, fs * 0.9);
-                            ctx.fill();
-                            // tail
-                            ctx.beginPath();
-                            var td = f.dir > 0 ? -1 : 1;
-                            ctx.moveTo(fx + td * fs * 0.9, fy);
-                            ctx.lineTo(fx + td * fs * 1.7, fy - fs * 0.55);
-                            ctx.lineTo(fx + td * fs * 1.7, fy + fs * 0.55);
+                            ctx.moveTo(rx - 8 * card.u, waterTop);
+                            ctx.lineTo(rx + 12 * card.u, waterTop);
+                            ctx.lineTo(rx + 36 * card.u, h);
+                            ctx.lineTo(rx + 4 * card.u, h);
                             ctx.closePath();
                             ctx.fill();
                         }
 
-                        // bubbles
-                        ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.45);
-                        ctx.lineWidth = 1.2 * card.u;
-                        for (var j = 0; j < pool.foam.length && j < pool.bubbles; j++) {
-                            var b = pool.foam[j];
-                            var bx = m + b.x * (w - 2 * m);
-                            var by = m + b.y * (h - 2 * m);
-                            if (by < waterTop) continue;
-                            var br = (2.2 + (j % 3)) * card.u;
+                        // Swaying seagrass fronds along seabed (sway intensity responds to CPU chop)
+                        var kelpSpots = card.cls === "s" ? [0.16, 0.84] : [0.12, 0.22, 0.84, 0.91];
+                        ctx.strokeStyle = Qt.rgba(card.seaTone.r, card.seaTone.g, card.seaTone.b, 0.42);
+                        ctx.lineWidth = 2.4 * card.u;
+                        ctx.lineCap = "round";
+                        for (var k = 0; k < kelpSpots.length; k++) {
+                            var kx = w * kelpSpots[k];
+                            var kh = (18 + (k % 2) * 10) * card.u;
+                            var sway = Math.sin(pool.t * (1.2 + pool.cpu * 2.0) + k * 1.5) * (5 + pool.cpu * 7) * card.u;
                             ctx.beginPath();
-                            ctx.arc(bx, by, br, 0, Math.PI * 2);
+                            ctx.moveTo(kx, h);
+                            ctx.quadraticCurveTo(kx + sway * 0.6, h - kh * 0.55, kx + sway, h - kh);
                             ctx.stroke();
                         }
 
-                        // hermit crab on the sand — hides when privacy is on
-                        var cx = m + (w - 2 * m) * 0.78;
-                        var cy = h - m - 10 * card.u;
-                        if (!pool.hide) {
-                            ctx.fillStyle = Qt.rgba(card.warn.r, card.warn.g, card.warn.b, 0.85);
+                        // Layered sandy seabed
+                        ctx.fillStyle = Qt.rgba(card.warn.r, card.warn.g, card.warn.b, 0.16);
+                        ctx.beginPath();
+                        ctx.ellipse(w * 0.5, h + 6 * card.u, w * 0.72, 18 * card.u, 0, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // Stylized coastal fish (speed & glow reflect Network throughput)
+                        var fishAlpha = 0.78 + pool.net * 0.20;
+                        for (var i = 0; i < pool.fish.length; i++) {
+                            var f = pool.fish[i];
+                            var fx = f.x * w;
+                            var fy = waterTop + (h - waterTop) * (0.22 + (f.y - 0.36) * 0.95);
+                            if (fy < waterTop + 10 * card.u || fy > h - 18 * card.u) continue;
+                            var fs = (4.8 + 3.2 * f.s) * card.u;
+                            var wag = Math.sin(pool.t * (3.2 + pool.net * 5.0) + f.phase) * fs * 0.28;
+                            ctx.save();
+                            ctx.translate(fx, fy);
+                            if (f.dir < 0) ctx.scale(-1, 1);
+
+                            // Smooth fish silhouette
+                            ctx.fillStyle = Qt.rgba(1, 1, 1, fishAlpha);
+                            ctx.beginPath();
+                            ctx.moveTo(fs * 1.15, 0);
+                            ctx.quadraticCurveTo(fs * 0.2, -fs * 0.62, -fs * 0.85, 0);
+                            ctx.quadraticCurveTo(fs * 0.2, fs * 0.62, fs * 1.15, 0);
+                            ctx.closePath();
+                            ctx.fill();
+
+                            // Forked tail with gentle wag
+                            ctx.beginPath();
+                            ctx.moveTo(-fs * 0.72, 0);
+                            ctx.lineTo(-fs * 1.48, -fs * 0.54 + wag);
+                            ctx.lineTo(-fs * 1.24, wag * 0.5);
+                            ctx.lineTo(-fs * 1.48, fs * 0.54 + wag);
+                            ctx.closePath();
+                            ctx.fill();
+
+                            // Tiny dark eye dot
+                            ctx.fillStyle = Qt.rgba(0.08, 0.12, 0.20, 0.85);
+                            ctx.beginPath();
+                            ctx.arc(fs * 0.58, -fs * 0.10, Math.max(1.1, fs * 0.13), 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.restore();
+                        }
+
+                        // Glossy bubbles (unread notifications & bottles)
+                        for (var j = 0; j < pool.foam.length && j < pool.bubbles; j++) {
+                            var b = pool.foam[j];
+                            var bx = b.x * w;
+                            var by = b.y * h;
+                            if (by < waterTop + 6 * card.u) continue;
+                            var br = (2.4 + (j % 3) * 1.1) * card.u;
+                            ctx.fillStyle = Qt.rgba(1, 1, 1, 0.22);
+                            ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.72);
+                            ctx.lineWidth = 1.1 * card.u;
+                            ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                            // Tiny glint
+                            ctx.fillStyle = Qt.rgba(1, 1, 1, 0.90);
+                            ctx.beginPath(); ctx.arc(bx - br * 0.32, by - br * 0.32, br * 0.24, 0, Math.PI * 2); ctx.fill();
+                        }
+
+                        // Stylized hermit crab on seabed (tucks into shell with privacy glow when mic/cam active)
+                        var cx = w * 0.79;
+                        var cy = h - (card.cls === "s" ? 12 : (card.cls === "l" ? 56 : 44)) * card.u;
+                        if (cy > waterTop + 14 * card.u) {
+                            // Spiral shell
+                            ctx.fillStyle = pool.hide
+                                ? Qt.rgba(card.crit.r, card.crit.g, card.crit.b, 0.85)
+                                : Qt.rgba(card.warn.r, card.warn.g, card.warn.b, 0.92);
                             ctx.beginPath();
                             ctx.ellipse(cx - 7 * card.u, cy - 5 * card.u, 14 * card.u, 10 * card.u);
                             ctx.fill();
-                            ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.55);
+                            // Shell ridge arc
+                            ctx.strokeStyle = Qt.rgba(1, 1, 1, 0.36);
+                            ctx.lineWidth = 1.2 * card.u;
                             ctx.beginPath();
-                            ctx.ellipse(cx + 4 * card.u, cy - 2 * card.u, 6 * card.u, 5 * card.u);
-                            ctx.fill();
-                        } else {
-                            // just a little shell bump under the sand
-                            ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.2);
-                            ctx.beginPath();
-                            ctx.ellipse(cx - 5 * card.u, cy + 2 * card.u, 10 * card.u, 4 * card.u);
-                            ctx.fill();
+                            ctx.arc(cx - 1 * card.u, cy, 4 * card.u, 0.4, 2.7);
+                            ctx.stroke();
+                            if (!pool.hide) {
+                                // Peeking eyes & tiny front claw
+                                ctx.fillStyle = Qt.rgba(card.crit.r, card.crit.g, card.crit.b, 0.88);
+                                ctx.beginPath();
+                                ctx.arc(cx + 8 * card.u, cy + 1 * card.u, 2.8 * card.u, 0, Math.PI * 2);
+                                ctx.fill();
+                                ctx.fillStyle = "#ffffff";
+                                ctx.beginPath();
+                                ctx.arc(cx + 6.5 * card.u, cy - 3.5 * card.u, 1.5 * card.u, 0, Math.PI * 2);
+                                ctx.arc(cx + 9.2 * card.u, cy - 3.0 * card.u, 1.5 * card.u, 0, Math.PI * 2);
+                                ctx.fill();
+                            }
                         }
 
                         ctx.restore();
+                    }
+                }
 
-                        // label
-                        if (card.cls !== "s") {
-                            ctx.fillStyle = Qt.rgba(card.ink.r, card.ink.g, card.ink.b, 0.55);
-                            ctx.font = "600 " + Math.round(11 * card.u) + "px \"" + card.uiFont + "\"";
-                            ctx.fillText("Tide pool", m + 4 * card.u, m + 14 * card.u);
+                // ---- Top Header Row: Title Pill + Live Sea State Pill (explains CPU load at a glance) ----
+                Item {
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 * card.u }
+                    height: 24 * card.u
+                    Header {
+                        visible: card.cls !== "s"
+                        anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                        icon: "waves"; text: "Tide pool"
+                        pillColor: Qt.rgba(card.surface.r, card.surface.g, card.surface.b, 0.80)
+                    }
+                    // Sea state badge (Calm / Active / High CPU)
+                    Rectangle {
+                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                        width: stateRow.implicitWidth + 14 * card.u; height: 22 * card.u; radius: height / 2
+                        color: pool.cpuPctNum >= 75
+                            ? Qt.rgba(card.crit.r, card.crit.g, card.crit.b, 0.88)
+                            : Qt.rgba(card.surface.r, card.surface.g, card.surface.b, 0.82)
+                        Row {
+                            id: stateRow; anchors.centerIn: parent; spacing: 5 * card.u
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 6 * card.u; height: 6 * card.u; radius: 3 * card.u
+                                color: pool.cpuPctNum >= 75 ? "#ffffff" : pool.stateTone
+                            }
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: card.cls === "s" ? (Math.round(pool.cpuPctNum) + "%") : pool.seaState
+                                font.pixelSize: 10 * card.u; font.weight: Font.DemiBold
+                                color: pool.cpuPctNum >= 75 ? "#ffffff" : card.ink
+                            }
+                        }
+                    }
+                }
+
+                // ---- Small size bottom badge (Bat % · Alerts/Privacy) ----
+                Rectangle {
+                    visible: card.cls === "s"
+                    anchors { left: parent.left; bottom: parent.bottom; margins: 8 * card.u }
+                    width: smStat.implicitWidth + 14 * card.u; height: 20 * card.u; radius: height / 2
+                    color: Qt.rgba(card.surface.r, card.surface.g, card.surface.b, 0.84)
+                    Label {
+                        id: smStat; anchors.centerIn: parent
+                        text: Math.round(pool.batPctNum) + "% bat" + (pool.hide ? " · Mic" : (pool.bubbles > 0 ? (" · " + pool.bubbles) : ""))
+                        font.pixelSize: 9.5 * card.u; font.weight: Font.DemiBold; color: pool.hide ? card.crit : card.ink
+                        font.features: ({ "tnum": 1 })
+                    }
+                }
+
+                // ---- Medium & Large Glass Telemetry Dock (plain-English readings + visual metaphor) ----
+                Rectangle {
+                    visible: card.cls !== "s"
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 10 * card.u }
+                    height: (card.cls === "l" ? 42 : 28) * card.u
+                    radius: (card.cls === "l" ? 14 : 14) * card.u
+                    color: Qt.rgba(card.surface.r, card.surface.g, card.surface.b, 0.84)
+
+                    Row {
+                        anchors { fill: parent; leftMargin: 8 * card.u; rightMargin: 8 * card.u }
+                        readonly property var metrics: [
+                            { ic: "water_drop",    sub: "Water · Bat",  val: Math.round(pool.batPctNum) + "%",  col: pool.batPctNum <= 20 ? card.crit : card.accent },
+                            { ic: "waves",         sub: "Waves · CPU",  val: Math.round(pool.cpuPctNum) + "%",  col: pool.stateTone },
+                            { ic: "swap_vert",     sub: "Fish · Net",   val: pool.fmtNet(pool.netBps),          col: card.accent },
+                            { ic: pool.hide ? "mic" : "notifications",
+                              sub: pool.hide ? "Crab · Live" : "Bubbles",
+                              val: pool.hide ? "Mic/Cam" : (pool.bubbles > 0 ? (pool.bubbles + " new") : "Clear"),
+                              col: pool.hide ? card.crit : (pool.bubbles > 0 ? card.warn : card.secondary) }
+                        ]
+                        Repeater {
+                            model: !pool.visible ? 0 : (card.cls === "l" ? 4 : 3)
+                            delegate: Item {
+                                required property int index
+                                readonly property var m: parent.metrics[index]
+                                width: parent.width / (card.cls === "l" ? 4 : 3)
+                                height: parent.height
+                                Column {
+                                    anchors.centerIn: parent; spacing: 1 * card.u
+                                    Row {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        spacing: 4 * card.u
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: m.ic
+                                            font.family: "Material Symbols Rounded"
+                                            font.variableAxes: ({ "FILL": 0, "wght": 500 })
+                                            font.pixelSize: 12 * card.u
+                                            color: m.col
+                                        }
+                                        Label {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: card.cls === "l" ? m.val : (index === 0 ? (m.val + " Bat") : (index === 1 ? (m.val + " CPU") : m.val))
+                                            font.pixelSize: 10.5 * card.u; font.weight: Font.Bold; color: card.ink
+                                            font.features: ({ "tnum": 1 })
+                                        }
+                                    }
+                                    Label {
+                                        visible: card.cls === "l"
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: m.sub
+                                        font.pixelSize: 9 * card.u; font.weight: Font.Medium; color: card.secondary
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "dashboard", "toggle"])
-                }
-
-                // tiny legend on large
-                Column {
-                    visible: card.cls === "l"
-                    anchors.left: parent.left; anchors.bottom: parent.bottom
-                    anchors.margins: 10 * card.u
-                    spacing: 2
-                    Label { text: Math.round(pool.bat * 100) + "% tide · " + Math.round(pool.cpu * 100) + "% chop"; font.pixelSize: 10 * card.u; color: card.secondary }
-                    Label {
-                        text: pool.hide ? "crab is hiding (mic/cam)" : (pool.bubbles ? (pool.bubbles + " bubbles") : "calm water")
-                        font.pixelSize: 10 * card.u; color: card.secondary
-                    }
                 }
             }
         }

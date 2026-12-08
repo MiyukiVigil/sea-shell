@@ -23,6 +23,21 @@ if [ -f "$pidf" ] && kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null; then
     kill "$(cat "$pidf")" 2>/dev/null
     rm -f "$pidf"
 else
+    # Keep standalone overlays light on hybrid GPUs (avoid loading ~40 MB of NVIDIA EGL
+    # onto the Mesa iGPU) and cap jemalloc arenas so freed heap returns promptly.
+    mesa_egl=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+    if [ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] && [ -f "$mesa_egl" ] &&
+        readlink /sys/class/drm/renderD*/device/driver 2>/dev/null | grep -qE '/(i915|xe|amdgpu)$'; then
+        export __EGL_VENDOR_LIBRARY_FILENAMES="$mesa_egl"
+    fi
+    if [ -z "${MALLOC_CONF:-}" ]; then
+        export MALLOC_CONF="narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true"
+    fi
+    # Pure QML overlays don't need QtWidgets/GTK3 platform theme plugins (~15 MB saved).
+    if [ "$name" = wallpaper ]; then
+        export QT_QPA_PLATFORMTHEME=""
+        export QSG_RHI_PREFER_SOFTWARE_RENDERER=0
+    fi
     qs -p "$file" &
     echo $! > "$pidf"
 fi

@@ -134,6 +134,45 @@ build_native() {
       warn "sea-files is not built, so Files (Super+E) will not open — install rust (cargo) and re-run"
     fi
   done
+  if [ -f "$SCRIPT_DIR/native/sea-phone/Cargo.toml" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+      info "building sea-phone (daemon, ctl, screen mirror viewer)"
+      cargo build --release --locked --quiet --manifest-path "$SCRIPT_DIR/native/sea-phone/Cargo.toml" \
+        --target-dir "$SCRIPT_DIR/native/sea-phone/target" || warn "sea-phone build failed"
+    fi
+    for pbin in sea-phoned sea-phone-ctl sea-phone-view; do
+      if [ -x "$SCRIPT_DIR/native/sea-phone/target/release/$pbin" ]; then
+        install -m 755 "$SCRIPT_DIR/native/sea-phone/target/release/$pbin" "$into/$pbin"
+        ok "installed $pbin"
+      fi
+    done
+  fi
+  if [ -f "$SCRIPT_DIR/native/sea-guard/Cargo.toml" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+      info "building sea-guard (anti-doomscroll daemon, ctl, browser host)"
+      cargo build --release --locked --quiet --manifest-path "$SCRIPT_DIR/native/sea-guard/Cargo.toml" \
+        --target-dir "$SCRIPT_DIR/native/sea-guard/target" || warn "sea-guard build failed"
+    fi
+    for gbin in sea-guardd sea-guard-ctl sea-guard-browser-host; do
+      if [ -x "$SCRIPT_DIR/native/sea-guard/target/release/$gbin" ]; then
+        install -m 755 "$SCRIPT_DIR/native/sea-guard/target/release/$gbin" "$into/$gbin"
+        ok "installed $gbin"
+      fi
+    done
+  fi
+  if [ -f "$SCRIPT_DIR/native/sea-link/Cargo.toml" ]; then
+    if command -v cargo >/dev/null 2>&1; then
+      info "building sea-link v2 (Cloudflare relay daemon, ctl, zero-copy Rust cast viewer)"
+      cargo build --release --locked --quiet --manifest-path "$SCRIPT_DIR/native/sea-link/Cargo.toml" \
+        --target-dir "$SCRIPT_DIR/native/sea-link/target" || warn "sea-link build failed"
+    fi
+    for lbin in sea-linkd sea-link-ctl sea-cast-view; do
+      if [ -x "$SCRIPT_DIR/native/sea-link/target/release/$lbin" ]; then
+        install -m 755 "$SCRIPT_DIR/native/sea-link/target/release/$lbin" "$into/$lbin"
+        ok "installed $lbin"
+      fi
+    done
+  fi
 }
 # lay the quickshell/ tree down FLAT into $QS_DEST. The repo is organised into subfolders
 # (ui/ · scripts/{wallpaper,theme,lock,…} · assets/) for sanity, but the runtime resolves
@@ -526,6 +565,8 @@ do_install() {
   maybe_install_hubmoon
 
   title "done — log out/in (or reboot) and sea-shell comes up by itself"
+  [ -f /etc/udev/rules.d/99-sea-controllers.rules ] || info "controller udev rules (Switch 2 Pro / DualSense LEDs): sudo $SCRIPT_DIR/scripts/install-controller-rules.sh"
+  [ -f /etc/polkit-1/rules.d/50-sea-scx.rules ] || ! command -v scxctl >/dev/null 2>&1 || info "passwordless sched-ext switching in Game Mode: sudo $SCRIPT_DIR/scripts/install-scx-polkit.sh"
   [ "${DEV:-0}" = "1" ] && warn "dev mode: configs point at this repo — don't move/delete it" \
                         || info "repo can be moved/deleted; re-run ./install.sh after pulling updates"
 }

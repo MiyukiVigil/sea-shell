@@ -8,7 +8,7 @@ RowLayout {
     property real pct: 0
     property color fill: theme.iris
     Layout.fillWidth: true; spacing: 11
-    Text { text: label; color: theme.faint; font.pixelSize: 11; font.family: Tok.sans; Layout.preferredWidth: 58 }
+    Text { text: label; color: theme.faint; font.pixelSize: 11; font.family: Tok.sans; Layout.preferredWidth: 78; elide: Text.ElideRight }
     Rectangle {
         Layout.fillWidth: true; implicitHeight: 9; radius: Tok.r; color: theme.a(theme.line, 0.8)
         Rectangle { height: parent.height; radius: Tok.r

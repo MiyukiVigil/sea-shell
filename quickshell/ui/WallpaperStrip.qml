@@ -91,6 +91,7 @@ Scope {
             color: Tok.bg
             border.width: 1; border.color: Tok.alpha(Tok.ink, 0.075)
             opacity: root.shown ? 1 : 0
+            layer.enabled: opacity > 0 && opacity < 1
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: Tok.reducedMotion ? 0 : (root.shown ? 150 : 260) } }
             HoverHandler { id: hover; onHoveredChanged: if (!hovered && root.shown) hideTimer.restart() }

@@ -12,10 +12,8 @@ Rectangle {
 
     Layout.fillWidth: true
     implicitHeight: hdrRow.implicitHeight + 28
-    radius: 11
+    radius: Tok.rPod
     color: root.cardFill
-    border.width: 1
-    border.color: root.cardBorder
 
     RowLayout {
         id: hdrRow

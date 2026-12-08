@@ -26,8 +26,9 @@ ColumnLayout {
                 Sym { text: "bluetooth"; sz: 18; color: (root.btAdapter && root.btAdapter.enabled) ? "#007AFF" : Tok.ink3; Layout.alignment: Qt.AlignVCenter }
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                    Text { text: "Bluetooth"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Bluetooth"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
                     Text {
+                        Layout.fillWidth: true; elide: Text.ElideRight
                         text: root.btAdapter === null ? "No Bluetooth adapter found"
                             : (root.btAdapter.discovering ? "Scanning for nearby devices…"
                                : (root.btAdapter.enabled ? "Discoverable and ready to connect" : "Off"))

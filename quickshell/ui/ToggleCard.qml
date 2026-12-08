@@ -9,12 +9,15 @@ Rectangle {
     property string desc: ""
     property bool on: false
     readonly property bool edgeToEdge: true
+    readonly property var _glide: (parent && parent._glide) ? parent._glide
+        : (parent && parent.parent && parent.parent._glide) ? parent.parent._glide
+        : (parent && parent.parent && parent.parent.parent && parent.parent.parent._glide) ? parent.parent.parent._glide : null
     signal toggled()
     Layout.fillWidth: true
     implicitHeight: Math.max(desc !== "" ? 54 : 44, tcRow.implicitHeight + 18)
-    radius: 8
-    color: tcMa.containsMouse ? root.rowHover : "transparent"
-    Behavior on color { ColorAnimation { duration: Tok.mMicro } }
+    radius: Tok.rRow
+    color: tc._glide ? "transparent" : (tcMa.containsMouse ? root.rowHover : "transparent")
+    Behavior on color { ColorAnimation { duration: Tok.mFast } }
 
     RowLayout {
         id: tcRow
@@ -54,6 +57,8 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: if (tc._glide) tc._glide.track(tc)
+        onExited: if (tc._glide) tc._glide.leave(tc)
         onClicked: tc.toggled()
     }
 }

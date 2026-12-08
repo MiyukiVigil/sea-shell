@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import Quickshell.Widgets
 
 Scope {
     id: root
@@ -185,17 +186,16 @@ Scope {
                 MouseArea { anchors.fill: parent; onClicked: root.close() }
             }
 
-            Rectangle {
+            Glass {
                 id: card
+                sheet: true
                 anchors.centerIn: parent
                 width: Math.min(640, (win.width / win.ui) - 48)
                 height: Math.min(560, (win.height / win.ui) - 64)
-                radius: Tok.rCard
-                color: Tok.bg
-                border.width: 1
-                border.color: Tok.ruleHard
+                radius: Tok.rDrop
                 scale: win.ui * (ready ? 1.0 : 0.97)
                 opacity: ready ? 1.0 : 0.0
+                layer.enabled: opacity > 0 && opacity < 1
                 property bool ready: false
                 Component.onCompleted: { ready = true; searchIn.forceActiveFocus() }
                 Behavior on opacity { NumberAnimation { duration: Tok.mFast; easing.type: Tok.mEase } }
@@ -208,65 +208,71 @@ Scope {
                     anchors.margins: 16
                     spacing: 10
 
-                    // ---- Header: title + tabs + clear ----
+                    // ---- Header: title + segmented capsule tabs + clear ----
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        Sym { text: "content_paste"; sz: 18; color: Tok.accent }
+                        Rectangle {
+                            width: 30; height: 30; radius: 10; color: Tok.primaryContainer
+                            Sym { anchors.centerIn: parent; text: "content_paste"; sz: 16; color: Tok.containerInk }
+                        }
                         Text {
                             text: "Clipboard"
-                            color: Tok.ink; font.pixelSize: 16; font.family: Tok.sans; font.weight: Font.DemiBold
+                            color: Tok.ink; font.pixelSize: 16; font.family: Tok.sans; font.weight: Font.Bold
                         }
                         Item { Layout.fillWidth: true }
-                        Row {
-                            spacing: 4
-                            Repeater {
-                                model: [
-                                    { k: "history", l: "History", i: "history",  n: root.history.length },
-                                    { k: "pins",    l: "Pinned",  i: "keep",     n: root.pins.length },
-                                    { k: "emoji",   l: "Emoji",   i: "mood",     n: 0 }
-                                ]
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    readonly property bool cur: root.tab === modelData.k
-                                    implicitHeight: 28; implicitWidth: tabRow.implicitWidth + 18; radius: Tok.r
-                                    color: cur ? Tok.alpha(Tok.accent, 0.18) : (tabMa.containsMouse ? Tok.raised : Tok.surface)
-                                    border.width: 1; border.color: cur ? Tok.alpha(Tok.accent, 0.6) : Tok.rule
-                                    Row {
-                                        id: tabRow; anchors.centerIn: parent; spacing: 5
-                                        Sym { anchors.verticalCenter: parent.verticalCenter; text: modelData.i; sz: 14; color: cur ? Tok.accent : Tok.ink2 }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: modelData.l + (modelData.n > 0 ? " " + modelData.n : "")
-                                            color: cur ? Tok.ink : Tok.ink2
-                                            font.pixelSize: 12; font.family: Tok.sans; font.weight: cur ? Font.DemiBold : Font.Normal
+                        Rectangle {
+                            implicitHeight: 32; implicitWidth: tabsRow.implicitWidth + 6; radius: 16
+                            color: Tok.wellFill
+                            Row {
+                                id: tabsRow; anchors.centerIn: parent; spacing: 3
+                                Repeater {
+                                    model: [
+                                        { k: "history", l: "History", i: "history",  n: root.history.length },
+                                        { k: "pins",    l: "Pinned",  i: "keep",     n: root.pins.length },
+                                        { k: "emoji",   l: "Emoji",   i: "mood",     n: 0 }
+                                    ]
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool cur: root.tab === modelData.k
+                                        implicitHeight: 26; implicitWidth: tabRow.implicitWidth + 16; radius: 13
+                                        color: cur ? Tok.primaryContainer : (tabMa.containsMouse ? Tok.podFill : "transparent")
+                                        Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                                        Row {
+                                            id: tabRow; anchors.centerIn: parent; spacing: 5
+                                            Sym { anchors.verticalCenter: parent.verticalCenter; text: modelData.i; sz: 14; color: cur ? Tok.containerInk : Tok.ink2 }
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: modelData.l + (modelData.n > 0 ? " " + modelData.n : "")
+                                                color: cur ? Tok.containerInk : Tok.ink2
+                                                font.pixelSize: 11; font.family: Tok.sans; font.weight: cur ? Font.DemiBold : Font.Medium
+                                            }
                                         }
-                                    }
-                                    MouseArea {
-                                        id: tabMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: { root.tab = modelData.k; root.sel = 0; searchIn.forceActiveFocus() }
+                                        MouseArea {
+                                            id: tabMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { root.tab = modelData.k; root.sel = 0; searchIn.forceActiveFocus() }
+                                        }
                                     }
                                 }
                             }
                         }
                         Rectangle {
                             visible: root.tab === "history" && root.history.length > 0
-                            implicitHeight: 28; implicitWidth: clrTxt.implicitWidth + 16; radius: Tok.r
-                            color: clrMa.containsMouse ? Tok.critWash : Tok.surface
-                            border.width: 1; border.color: clrMa.containsMouse ? Tok.crit : Tok.rule
-                            Text { id: clrTxt; anchors.centerIn: parent; text: "Clear"; color: clrMa.containsMouse ? Tok.crit : Tok.ink2; font.pixelSize: 11; font.family: Tok.sans }
+                            implicitHeight: 30; implicitWidth: clrTxt.implicitWidth + 18; radius: 15
+                            color: clrMa.containsMouse ? Tok.critWash : Tok.wellFill
+                            Text { id: clrTxt; anchors.centerIn: parent; text: "Clear"; color: clrMa.containsMouse ? Tok.crit : Tok.ink2; font.pixelSize: 11; font.family: Tok.sans; font.weight: Font.Medium }
                             MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.clearHistory() }
                         }
                     }
 
-                    // ---- Search bar ----
+                    // ---- Pill Search bar ----
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: 36
-                        radius: Tok.r
-                        color: Tok.sunken
-                        border.width: 1
-                        border.color: searchIn.activeFocus ? Tok.accent : Tok.rule
+                        implicitHeight: 38
+                        radius: 19
+                        color: Tok.wellFill
+                        border.width: searchIn.activeFocus ? 1.5 : 0
+                        border.color: Tok.accent
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
                             Sym { text: "search"; sz: 16; color: Tok.ink3 }
@@ -374,10 +380,9 @@ Scope {
                                 readonly property bool isImg: modelData.kind === "image" && modelData.thumb !== ""
                                 width: histView.width
                                 height: isImg ? 76 : 46
-                                radius: Tok.r
-                                color: isSel ? Tok.alpha(Tok.accent, 0.14) : (hMa.containsMouse ? Tok.raised : Tok.surface)
-                                border.width: 1
-                                border.color: isSel ? Tok.alpha(Tok.accent, 0.65) : Tok.rule
+                                radius: Tok.rRow
+                                color: isSel ? Tok.primaryContainer : (hMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                                Behavior on color { ColorAnimation { duration: Tok.mFast } }
 
                                 MouseArea {
                                     id: hMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -388,10 +393,10 @@ Scope {
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 10
                                     // Visual preview: image thumbnail, color swatch, or kind icon
-                                    Rectangle {
+                                    ClippingRectangle {
                                         visible: hRow.isImg
                                         Layout.preferredWidth: 92; Layout.preferredHeight: 60
-                                        radius: Tok.rSmall; color: Tok.sunken; border.width: 1; border.color: Tok.rule; clip: true
+                                        radius: Tok.rSmall; color: Tok.sunken; border.width: 1; border.color: Tok.rule; contentUnderBorder: true
                                         Image {
                                             anchors.fill: parent
                                             source: hRow.isImg ? Tok.fileUrl(hRow.modelData.thumb) : ""
@@ -474,25 +479,25 @@ Scope {
                                 required property var modelData
                                 required property int index
                                 readonly property bool isSel: index === root.sel
-                                width: pinView.width; height: 46; radius: Tok.r
-                                color: isSel ? Tok.alpha(Tok.accent, 0.14) : (pMa.containsMouse ? Tok.raised : Tok.surface)
-                                border.width: 1; border.color: isSel ? Tok.alpha(Tok.accent, 0.65) : Tok.rule
+                                width: pinView.width; height: 48; radius: Tok.rRow
+                                color: isSel ? Tok.primaryContainer : (pMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                                Behavior on color { ColorAnimation { duration: Tok.mFast } }
                                 MouseArea {
                                     id: pMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onEntered: root.sel = pRow.index
                                     onClicked: root.copyPin(pRow.modelData.id)
                                 }
                                 RowLayout {
-                                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 10
-                                    Sym { text: "keep"; sz: 15; color: Tok.accent }
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8; spacing: 10
+                                    Sym { text: "keep"; sz: 15; color: pRow.isSel ? Tok.containerInk : Tok.accent }
                                     Text {
                                         Layout.fillWidth: true; text: pRow.modelData.text || ""
-                                        color: Tok.ink; font.pixelSize: 12; font.family: Tok.sans
+                                        color: pRow.isSel ? Tok.containerInk : Tok.ink; font.pixelSize: 12; font.family: Tok.sans
                                         elide: Text.ElideRight; maximumLineCount: 2
                                     }
                                     Rectangle {
                                         visible: pMa.containsMouse || pRow.isSel
-                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: Tok.rSmall
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: 13
                                         color: prMa.containsMouse ? Tok.critWash : "transparent"
                                         Sym { anchors.centerIn: parent; text: "close"; sz: 15; color: prMa.containsMouse ? Tok.crit : Tok.ink3 }
                                         MouseArea { id: prMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -526,9 +531,9 @@ Scope {
                                 width: emojiView.cellWidth; height: emojiView.cellHeight
                                 readonly property bool isSel: index === root.sel
                                 Rectangle {
-                                    anchors.fill: parent; anchors.margins: 3; radius: Tok.r
-                                    color: isSel ? Tok.alpha(Tok.accent, 0.20) : (emMa.containsMouse ? Tok.raised : Tok.surface)
-                                    border.width: 1; border.color: isSel ? Tok.accent : Tok.rule
+                                    anchors.fill: parent; anchors.margins: 3; radius: Tok.rRow
+                                    color: isSel ? Tok.primaryContainer : (emMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                                    Behavior on color { ColorAnimation { duration: Tok.mFast } }
                                     Text { anchors.centerIn: parent; text: modelData.e; font.pixelSize: 22 }
                                     MouseArea {
                                         id: emMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor

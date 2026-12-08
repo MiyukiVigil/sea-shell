@@ -36,8 +36,8 @@ ColumnLayout {
             MacIconBadge { icon: "schedule"; badgeColor: "#8E8E93"; size: 46 }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 2
-                Text { text: dtPage.nowText; color: Tok.ink; font.pixelSize: 22; font.family: Tok.mono; font.weight: 700 }
-                Text { text: dtPage.dateText; color: Tok.ink2; font.pixelSize: 12; font.family: Tok.sans }
+                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: dtPage.nowText; color: Tok.ink; font.pixelSize: 22; font.family: Tok.mono; font.weight: 700 }
+                Text { Layout.fillWidth: true; elide: Text.ElideRight; text: dtPage.dateText; color: Tok.ink2; font.pixelSize: 12; font.family: Tok.sans }
             }
             ColumnLayout {
                 spacing: 2; Layout.alignment: Qt.AlignVCenter
@@ -74,8 +74,8 @@ ColumnLayout {
                 Sym { text: "public"; sz: 18; color: Tok.ink2; Layout.alignment: Qt.AlignVCenter }
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                    Text { text: "Time zone"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
-                    Text { text: root.dtInfo.timezone || "UTC"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.mono }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Time zone"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: root.dtInfo.timezone || "UTC"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.mono }
                 }
                 Chip {
                     Layout.alignment: Qt.AlignVCenter

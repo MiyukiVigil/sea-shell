@@ -40,6 +40,7 @@ Item {
     property string uiFont: "sans"
     property var spec: ({})
     property bool editing: false
+    property bool seen: true
     // NOT called `data`: that is Item's default property — the list of an item's children —
     // and shadowing it with a plain var quietly breaks every child this component declares.
     property var readings: ({})
@@ -95,7 +96,7 @@ Item {
     readonly property bool hasClassic: ["clock", "weather", "media", "system"].indexOf(item.kind) >= 0
     readonly property bool clear: item.look === "classic" && item.hasClassic
     readonly property real cardFill: item.look === "glass" ? 0.55
-        : item.look === "clear" ? Math.max(0, Math.min(0.6, (item.busy - 0.18) * 2.2)) : 1
+        : item.look === "clear" ? 0 : 1
     readonly property color accent: {
         if (!item.pal) return "#63c7dd";
         switch (item.tone) {
@@ -145,6 +146,9 @@ Item {
     Timer { id: landTimer; interval: 1500; onTriggered: item.land() }
     width: Math.max(40, (item.spec ? item.spec.w : 0.1) * item.fieldW)
     height: Math.max(30, (item.spec ? item.spec.h : 0.08) * item.fieldH)
+    // Options and drag affordances draw outside this item's box. Sibling widgets later in
+    // the repeater would paint over them unless this one is lifted while they are open.
+    z: item.optionsOpen || dragArea.drag.active || item.resizeTo !== "" ? 100 : 0
 
     // Nothing playing means nothing drawn. A widget reading "—" for most of the day is a
     // permanent hole in a picture you chose.
@@ -178,7 +182,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -10
-        radius: 22
+        radius: 32
         visible: item.editing
         // a light wash and an outline, not a slab: a solid frame turned every glass and clear
         // widget opaque the moment you started arranging, so you arranged something that did
@@ -197,7 +201,7 @@ Item {
         photoList: item.kind === "photo" && item.photoSrc === "wallpapers" ? stills.list : []
         fill: item.cardFill
         Behavior on fill { NumberAnimation { duration: Tok.mSlow } }
-        kind: item.kind; readings: item.readings; player: item.player; viz: item.viz; active: item.visible
+        kind: item.kind; readings: item.readings; player: item.player; viz: item.viz; active: item.visible && item.seen
         // the size class the desktop chose (sea-desktop.py FOOTPRINTS), as macOS's three
         size: ({ small: "s", medium: "m", large: "l" })[(item.spec && item.spec.size) || (item.kind === "clock" ? "small" : "medium")] || ""
         uiFont: Tok.sans
@@ -672,7 +676,7 @@ Item {
         z: 4
         width: item.resizeTo ? item.footPx[item.resizeTo].w : 0
         height: item.resizeTo ? item.footPx[item.resizeTo].h : 0
-        radius: 22; color: "transparent"; border.width: 2; border.color: Tok.accent
+        radius: 26; color: "transparent"; border.width: 2; border.color: Tok.accent
         Rectangle { anchors.centerIn: parent; width: sizeT.implicitWidth + 20; height: 26; radius: 13; color: Tok.accent
             Text { id: sizeT; anchors.centerIn: parent; text: item.resizeTo ? item.resizeTo.charAt(0).toUpperCase() + item.resizeTo.slice(1) : ""
                 color: Tok.accentInk; font.family: Tok.sans; font.pixelSize: 12; font.bold: true } }

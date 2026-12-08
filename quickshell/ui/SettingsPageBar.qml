@@ -17,10 +17,45 @@ ColumnLayout {
 
     Section { title: "Control Center & Widgets"; icon: "widgets" }
     MacList {
+        ToggleCard {
+            icon: "tune"; title: "Unified Status Cluster"
+            desc: "Group Wi-Fi, Bluetooth, Volume, Mic & Control Center into one compact bar capsule."
+            on: root.wgStatus; onToggled: { root.wgStatus = !root.wgStatus; root.saveAppearance() }
+        }
+        MacDivider {}
+        Item {
+            Layout.fillWidth: true; implicitHeight: 50
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { text: "Quick layout presets"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
+                    Text { text: "One-click bar density using Status Cluster & Bar Shelf"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; elide: Text.ElideRight; Layout.fillWidth: true }
+                }
+                Row {
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { k: "tok",       l: "Tok" },
+                            { k: "minimal",   l: "Minimal" },
+                            { k: "balanced",  l: "Balanced" },
+                            { k: "telemetry", l: "Telemetry" }
+                        ]
+                        delegate: Chip {
+                            required property var modelData
+                            label: modelData.l
+                            onPicked: root.applyBarPreset(modelData.k)
+                        }
+                    }
+                }
+            }
+        }
+        MacDivider {}
         MacNavRow {
             icon: "widgets"; badgeColor: "#32ADE6"
-            title: "Menu Bar Widgets & Global Menu"
-            subtitle: "Reorder widgets, toggle visibility, AI usage tracker, system monitor, and Global Menu"
+            title: "Menu Bar Widgets & Bar Shelf"
+            subtitle: "Place widgets on the Bar or Bar Shelf, drag to reorder, AI usage, and optional App Menu"
             destination: 12
         }
     }
@@ -120,6 +155,91 @@ ColumnLayout {
             onMoved: (v) => { root.apRadius = v * 26; root.saveAppearance() }
         }
         MacDivider {}
+        SliderRow {
+            icon: "padding"; label: "Floating inset"
+            value: root.apBarInset / 28
+            readout: Math.round(root.apBarInset) + " px"
+            onMoved: (v) => { root.apBarInset = Math.round(v * 28); root.saveAppearance() }
+        }
+        MacDivider {}
+        SliderRow {
+            icon: "height"; label: "Capsule height"
+            value: (root.apPillH - 20) / 16
+            readout: Math.round(root.apPillH) + " px"
+            onMoved: (v) => { root.apPillH = Math.round(20 + v * 16); root.saveAppearance() }
+        }
+        MacDivider {}
+        SliderRow {
+            icon: "space_bar"; label: "Capsule gap"
+            value: (root.apBarGap - 2) / 14
+            readout: Math.round(root.apBarGap) + " px"
+            onMoved: (v) => { root.apBarGap = Math.round(2 + v * 14); root.saveAppearance() }
+        }
+        MacDivider {}
+        SliderRow {
+            icon: "padding"; label: "Capsule padding"
+            value: (root.apBarPad - 4) / 12
+            readout: Math.round(root.apBarPad) + " px"
+            onMoved: (v) => { root.apBarPad = Math.round(4 + v * 12); root.saveAppearance() }
+        }
+        MacDivider {}
+        Item {
+            Layout.fillWidth: true; implicitHeight: 46
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 12
+                Text { text: "Capsule shape"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter }
+                MacSegmented {
+                    Layout.fillWidth: false; Layout.preferredWidth: 280; Layout.alignment: Qt.AlignVCenter
+                    value: root.apPillShape
+                    model: [
+                        { k: "stadium", l: "Capsule", i: "rectangle" },
+                        { k: "soft", l: "Soft", i: "rounded_corner" },
+                        { k: "bubble", l: "Bubble", i: "bubble_chart" }
+                    ]
+                    onPicked: (k) => { root.apPillShape = k; root.saveAppearance() }
+                }
+            }
+        }
+        MacDivider {}
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 8
+            Text {
+                text: "Pill content"
+                color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans
+                Layout.fillWidth: true
+            }
+            Text {
+                text: "Hover reveal keeps the glyph and eases the value open (status-cluster smooth). Per-widget Icon / Icon+value / Peek overrides are under Bar Widgets → style."
+                color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+            }
+            MacSegmented {
+                Layout.fillWidth: true
+                value: root.apBarPeek ? "peek" : "both"
+                model: [
+                    { k: "both", l: "Icon + value", i: "view_agenda" },
+                    { k: "peek", l: "Hover reveal", i: "visibility" }
+                ]
+                onPicked: (k) => {
+                    root.apBarPeek = (k === "peek");
+                    root.saveAppearance();
+                }
+            }
+        }
+        MacDivider {}
+        ToggleCard {
+            icon: "graphic_eq"; title: "Bar audio bars"
+            desc: "CAVA spectrum bars next to the vinyl Now Playing pill while music plays."
+            on: root.apBarCava; onToggled: { root.apBarCava = !root.apBarCava; root.saveAppearance() }
+        }
+        MacDivider {}
+        ToggleCard {
+            icon: "keyboard_capslock"; title: "Lock-keys pill"
+            desc: "Show a transient Caps / Num lock capsule on the bar while engaged."
+            on: root.apLockKeys; onToggled: { root.apLockKeys = !root.apLockKeys; root.saveAppearance() }
+        }
+        MacDivider {}
         ToggleCard {
             icon: "swipe_up"; title: "Automatically hide and show menu bar"
             desc: "Hide the bar until you move the pointer to the screen edge."
@@ -134,23 +254,20 @@ ColumnLayout {
     }
 
     Section { title: "Workspaces"; icon: "grid_view" }
-    MacList {
-        Item {
-            Layout.fillWidth: true; implicitHeight: 46
-            RowLayout {
-                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
-                spacing: 12
-                Text { text: "Indicator style"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter }
-                MacSegmented {
-                    Layout.fillWidth: false; Layout.preferredWidth: 240; Layout.alignment: Qt.AlignVCenter
-                    value: root.apWsStyle
-                    model: [
-                        { k: "grow", l: "Grow" },
-                        { k: "pill", l: "Pills" },
-                        { k: "circle", l: "Circles" }
-                    ]
-                    onPicked: (k) => { root.apWsStyle = k; root.saveAppearance() }
-                }
+    Text {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14
+        text: "Grow (end-4) · Pills / Focus hint (Noctalia) · Circles · Soft (Material). Right-click opens Overview."
+        color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; wrapMode: Text.WordWrap
+    }
+    Flow {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 4; Layout.bottomMargin: 6; spacing: 7
+        Repeater {
+            model: root.wsStyleChoices
+            delegate: Chip {
+                required property var modelData
+                label: modelData.l
+                on: root.apWsStyle === modelData.k
+                onPicked: { root.apWsStyle = modelData.k; root.saveAppearance() }
             }
         }
     }

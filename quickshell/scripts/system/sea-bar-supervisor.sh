@@ -35,6 +35,15 @@ if [ "$1" = "--stop" ] || [ "$1" = "--restart" ]; then
         done
     fi
     [ "$1" = "--stop" ] && exit 0
+    # When restarting from an interactive shell or tool, spawn under KillMode=process so systemd
+    # never cgroup-kills user apps launched from the Launcher/Dock when the bar restarts later.
+    if [ "${SEA_SUPERVISOR_UNIT:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1; then
+        exec systemd-run --user --quiet \
+            --unit="sea-bar-$(date +%s)" \
+            --property=KillMode=process \
+            --setenv=SEA_SUPERVISOR_UNIT=1 \
+            sh "$0"
+    fi
     # through sh: the script is installed without the execute bit, and a failed exec here
     # would leave the old bar stopped with nothing taking its place
     exec sh "$0"
@@ -110,8 +119,13 @@ PATH=$(strip_editor_dirs "$PATH")
 export XDG_DATA_DIRS PATH
 
 # A long-lived editor or supervisor can retain a retired compositor signature.
-# Resolve the live instance for this display before each launch, including respawns.
+# Fast path: if the current signature already has a live Hyprland socket, skip spawning
+# hyprctl + python3 (~30-60 ms saved on every boot/restart).
 refresh_session() {
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] &&
+       [ -S "${XDG_RUNTIME_DIR:-/tmp}/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock" ]; then
+        return 0
+    fi
     live_signature=$(hyprctl instances -j 2>/dev/null | python3 -c '
 import json, os, sys
 try:
@@ -136,10 +150,30 @@ fi
 
 # Quickshell links libjemalloc.so.2. On high-core-count CPUs jemalloc defaults to 4*ncpus
 # arenas (64+ arenas) with 10s lazy decay and no background thread, stranding freed panel
-# heap in idle arenas. Keep arena count small and return dirty pages promptly.
+# heap in idle arenas. Keep arena count at 1 with a small tcache and prompt dirty decay.
 if [ -z "${MALLOC_CONF:-}" ]; then
-    export MALLOC_CONF="narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true"
+    export MALLOC_CONF="narenas:1,dirty_decay_ms:500,muzzy_decay_ms:0,tcache_max:4096,background_thread:true"
 fi
+# The bar runs event-driven bindings, not tight JS loops; disabling V4 JIT avoids ~4-8 MB
+# of executable JITCode memfds and compiler scratch heap with no noticeable latency impact.
+if [ -z "${QV4_FORCE_INTERPRETER:-}" ]; then
+    export QV4_FORCE_INTERPRETER=1
+fi
+
+# QT_QPA_PLATFORMTHEME=gtk3 pulls libgtk-3/gdk/cairo/pango/gio (~15-20 MB RSS) into the bar
+# even though sea-shell draws its own QML UI and never opens native GTK dialogs. The only
+# thing it provided was the icon theme name; read it directly into QS_ICON_THEME instead.
+if [ -z "${QS_ICON_THEME:-}" ]; then
+    _icon_theme=""
+    for _ini in "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/settings.ini" \
+                "${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0/settings.ini"; do
+        [ -f "$_ini" ] || continue
+        _icon_theme=$(sed -n 's/^[[:space:]]*gtk-icon-theme-name[[:space:]]*=[[:space:]]*//p' "$_ini" | head -n1 | tr -d '\r')
+        [ -n "$_icon_theme" ] && break
+    done
+    [ -n "$_icon_theme" ] && export QS_ICON_THEME="$_icon_theme"
+fi
+export QT_QPA_PLATFORMTHEME=""
 
 # Run quickshell through a symlink named `seashell` so the kernel sets /proc/<pid>/comm
 # (shown by ps, btop, htop, and the Dashboard) to `seashell` instead of `qs`.

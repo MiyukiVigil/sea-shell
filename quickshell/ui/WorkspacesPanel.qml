@@ -183,6 +183,7 @@ Scope {
                 property bool ready: false
                 readonly property bool on: body.ready && panel.active
                 opacity: body.on ? 1 : 0
+                layer.enabled: opacity > 0 && opacity < 1
                 Behavior on opacity { NumberAnimation { duration: Tok.mFast; easing.type: Tok.mEase } }
                 Rectangle { anchors.fill: parent; color: Tok.bg }
                 Image {
@@ -266,12 +267,11 @@ Scope {
                                 height: Math.round(26 * win.ui)
                                 width: filtRow.implicitWidth + Math.round(18 * win.ui)
                                 radius: height / 2
-                                color: Tok.alpha(Tok.accent, 0.18)
-                                border.width: 1; border.color: Tok.accent
+                                color: Tok.primaryContainer
                                 Row {
                                     id: filtRow; anchors.centerIn: parent; spacing: Math.round(6 * win.ui)
-                                    IndText { text: "Filter:"; sz: Math.round(Tok.tData * win.ui); color: Tok.ink2 }
-                                    IndText { text: win.filterText; sz: Math.round(Tok.tData * win.ui); color: Tok.ink; font.weight: Font.DemiBold }
+                                    IndText { text: "Filter:"; sz: Math.round(Tok.tData * win.ui); color: Tok.containerInk }
+                                    IndText { text: win.filterText; sz: Math.round(Tok.tData * win.ui); color: Tok.containerInk; font.weight: Font.DemiBold }
                                     IndText { visible: !win.firstMatch; text: "(no match)"; sz: Math.round(Tok.tLabel * win.ui); color: Tok.warn }
                                 }
                             }

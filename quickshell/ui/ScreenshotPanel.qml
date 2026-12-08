@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
+import Quickshell.Widgets
 import QtQuick
 
 Scope {
@@ -98,7 +99,7 @@ Scope {
 
     component Sym: Text {
         property int sz: 16
-        font.family: "Material Symbols Outlined"
+        font.family: "Material Symbols Rounded"
         font.pixelSize: sz
         color: Tok.ink2
         horizontalAlignment: Text.AlignHCenter
@@ -113,10 +114,8 @@ Scope {
         property string hotkey: ""
         signal fire()
         width: 102; height: 86
-        radius: Math.min(16, Tok.r + 4)
-        color: shMa.containsMouse ? Tok.raised : root.cardFill
-        border.width: 1
-        border.color: shMa.containsMouse ? Tok.alpha(Tok.accent, 0.35) : root.cardEdge
+        radius: Tok.rPod
+        color: shMa.containsMouse ? Tok.primaryContainer : Tok.wellFill
         scale: shMa.pressed ? 0.96 : 1
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
@@ -124,19 +123,18 @@ Scope {
             anchors.centerIn: parent
             spacing: 3
             Sym { anchors.horizontalCenter: parent.horizontalCenter; text: sh.icon; sz: 26
-                color: shMa.containsMouse ? Tok.accent : Tok.ink }
+                color: shMa.containsMouse ? Tok.containerInk : Tok.ink }
             IndText { anchors.horizontalCenter: parent.horizontalCenter; text: sh.label
-                sz: Tok.tDense; font.weight: Font.DemiBold; topPadding: 2 }
+                sz: Tok.tDense; font.weight: Font.DemiBold; topPadding: 2; color: shMa.containsMouse ? Tok.containerInk : Tok.ink }
             IndText { anchors.horizontalCenter: parent.horizontalCenter; text: sh.sub; visible: sh.sub !== ""
                 width: sh.width - 12; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
-                sz: Tok.tLabel; color: Tok.ink3 }
+                sz: Tok.tLabel; color: shMa.containsMouse ? Tok.containerInk : Tok.ink3 }
         }
         Rectangle {
             anchors { top: parent.top; right: parent.right; margins: 6 }
-            width: 18; height: 18; radius: 5
-            color: Tok.sunken
-            border.width: 1; border.color: root.cardEdge
-            IndText { anchors.centerIn: parent; text: sh.hotkey; mono: true; sz: 10; color: Tok.ink3 }
+            width: 18; height: 18; radius: 9
+            color: shMa.containsMouse ? Tok.alpha(Tok.containerInk, 0.14) : Tok.podFill
+            IndText { anchors.centerIn: parent; text: sh.hotkey; mono: true; sz: 10; color: shMa.containsMouse ? Tok.containerInk : Tok.ink3 }
         }
         MouseArea { id: shMa; anchors.fill: parent; hoverEnabled: true
             cursorShape: Qt.PointingHandCursor; onClicked: sh.fire() }
@@ -202,16 +200,16 @@ Scope {
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 64 - (1 - stage.shown) * 12 }
                 spacing: Tok.s2
                 opacity: stage.shown
+                layer.enabled: opacity > 0 && opacity < 1
 
                 // Compact recent captures strip (click to copy to clipboard)
-                Rectangle {
+                Glass {
+                    sheet: true
                     visible: root.recentShots.length > 0
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: recRow.implicitWidth + 20
-                    height: 52
-                    radius: Math.min(18, Tok.r + 6)
-                    color: Tok.bg
-                    border.width: 1; border.color: root.cardEdge
+                    width: recRow.implicitWidth + 24
+                    height: 54
+                    radius: Tok.rDrop
                     MouseArea { anchors.fill: parent }
                     Row {
                         id: recRow
@@ -220,12 +218,12 @@ Scope {
                         IndText { anchors.verticalCenter: parent.verticalCenter; text: "Recent"; sz: Tok.tLabel; color: Tok.ink3; font.weight: Font.Medium }
                         Repeater {
                             model: root.recentShots
-                            delegate: Rectangle {
+                            delegate: ClippingRectangle {
                                 required property var modelData
                                 width: 58; height: 34; radius: Tok.rSmall + 2
-                                color: Tok.sunken; clip: true
-                                border.width: 1
-                                border.color: rMa.containsMouse ? Tok.accent : root.cardEdge
+                                color: Tok.wellFill; contentUnderBorder: true
+                                border.width: rMa.containsMouse ? 2 : 0
+                                border.color: Tok.accent
                                 Image {
                                     anchors.fill: parent; anchors.margins: 1
                                     source: Tok.fileUrl(modelData.path)
@@ -245,9 +243,8 @@ Scope {
                         Rectangle {
                             width: 30; height: 30; radius: 15
                             anchors.verticalCenter: parent.verticalCenter
-                            color: fldMa.containsMouse ? Tok.raised : root.cardFill
-                            border.width: 1; border.color: root.cardEdge
-                            Sym { anchors.centerIn: parent; text: "folder_open"; sz: 16; color: fldMa.containsMouse ? Tok.accent : Tok.ink2 }
+                            color: fldMa.containsMouse ? Tok.primaryContainer : Tok.wellFill
+                            Sym { anchors.centerIn: parent; text: "folder_open"; sz: 16; color: fldMa.containsMouse ? Tok.containerInk : Tok.ink2 }
                             MouseArea {
                                 id: fldMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: { Quickshell.execDetached(["sh", "-c", "xdg-open \"$HOME/Pictures/Screenshots\""]); root.close() }
@@ -257,19 +254,14 @@ Scope {
                 }
 
                 // Main capture dock
-                Rectangle {
+                Glass {
                     id: bar
+                    sheet: true
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: row.width + 20
                     height: row.height + 20
-                    radius: Tok.rCard + 2
-                    color: Tok.bg
-                    border.width: 1; border.color: Tok.alpha(Tok.ink, Tok.light ? 0.11 : 0.13)
+                    radius: Tok.rDrop + 2
                     MouseArea { anchors.fill: parent }
-                    Rectangle {
-                        anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 1; leftMargin: 18; rightMargin: 18 }
-                        height: 1; color: root.cardSheen
-                    }
 
                     Row {
                         id: row
@@ -295,14 +287,13 @@ Scope {
                         Shot { visible: Quickshell.screens.length > 1; icon: "select_all"; label: "Everything"
                             sub: "All screens"; hotkey: "A"; onFire: root.shoot("all") }
                         Item { width: 9; height: 86
-                            Rectangle { anchors.centerIn: parent; width: 1; height: 50; color: Tok.rule } }
+                            Rectangle { anchors.centerIn: parent; width: 1; height: 50; color: Tok.hairline } }
                         Item {
                             width: 44; height: 86
                             Rectangle {
                                 anchors.centerIn: parent
                                 width: 36; height: 36; radius: 18
-                                color: clMa.containsMouse ? Tok.raised : root.cardFill
-                                border.width: 1; border.color: root.cardEdge
+                                color: clMa.containsMouse ? Tok.podFill : Tok.wellFill
                                 Sym { anchors.centerIn: parent; text: "close"; sz: 19; color: clMa.containsMouse ? Tok.ink : Tok.ink2 }
                                 MouseArea { id: clMa; anchors.fill: parent; hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor; onClicked: root.close() }

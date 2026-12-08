@@ -102,18 +102,23 @@ for _, ns in ipairs({ "sea-shell:bar", "sea-shell:drop", "sea-shell:notif", "sea
 end
 -- Keep the launcher material solid and avoid blurring the desktop behind its scrim.
 hl.layer_rule({ match = { namespace = "sea-shell:launcher" }, blur = false, ignore_alpha = 0.42 })
--- kill Hyprland's open/close animation on dropdowns + launcher — the QML fades the card itself,
--- and the layer close-animation was snapshotting the card and smearing it as it faded out.
-hl.layer_rule({ match = { namespace = "sea-shell:drop" },     no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:launcher" }, no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:settings" }, no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:power" },    no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:switcher" }, no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:expose" },   no_anim = true })
-hl.layer_rule({ match = { namespace = "sea-shell:widgets" },  blur = false, no_anim = true })
+-- kill Hyprland's open/close animation on QML-animated layers — the QML fades the card itself
+-- as an atomic offscreen layer, and Hyprland's layer close-animation was snapshotting and
+-- smearing stale frames as they faded out.
+for _, ns in ipairs({
+    "sea-shell:drop", "sea-shell:launcher", "sea-shell:settings", "sea-shell:power",
+    "sea-shell:dashboard", "sea-shell:keybinds", "sea-shell:switcher", "sea-shell:expose",
+    "sea-shell:recorder", "sea-shell:shot", "sea-shell:wallstrip", "sea-shell:colors",
+    "sea-shell:clipboard", "sea-shell:notes", "sea-shell:sessions", "sea-shell:dropzone",
+    "sea-shell:translate", "sea-shell:polkit", "sea-shell:osd", "sea-shell:navigator"
+}) do
+    hl.layer_rule({ match = { namespace = ns }, no_anim = true })
+end
+hl.layer_rule({ match = { namespace = "sea-shell:widgets" }, blur = false, no_anim = true })
 
--- float the little wifi-password terminal in the centre
+-- float the little wifi-password terminal and the phone screen mirror window
 hl.window_rule({ match = { class = "^(sea-wifi)$" }, float = true, size = { 560, 240 }, center = true })
+hl.window_rule({ match = { class = "^(tech\\.miyukivigil\\.seashell\\.PhoneView)$" }, float = true, size = { 410, 860 }, center = true, opaque = true, no_blur = true })
 
 -- ---------------- games: opt them out of the glass ----------------
 -- A game covers the screen, repaints every frame, and is opaque anyway — so the decoration

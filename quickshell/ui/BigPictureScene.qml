@@ -27,18 +27,26 @@ import Quickshell.Widgets
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
+import QtMultimedia
 
 Item {
     id: bp
 
     property var cfg: ({ screen: "auto", other: "black", home: true })
     property var pads: []
+    property bool recordingActive: false
+    property string recordingTime: "00:00"
+    onRecordingActiveChanged: {
+        if (!recordingActive && bp.focusOn === "gallery") galleryProc.running = true;
+    }
     property string screenName: ""
     property var screenChoices: []
     property bool manualClock: false
     // The gaming session: no desktop to go back to, so everything has to be reachable from here.
     property bool session: false
     signal setCfg(var patch)
+    signal gamepadCmd(string cmd)
+    signal openQamRequested()
     signal exited()
 
     readonly property bool dry: (Quickshell.env("BP_DRY") || "") !== ""
@@ -49,6 +57,7 @@ Item {
     readonly property string audioScript: Qt.resolvedUrl("sea-audio.py").toString().replace("file://", "")
     readonly property string perfScript: Qt.resolvedUrl("sea-perf.sh").toString().replace("file://", "")
     readonly property string gameModeScript: Qt.resolvedUrl("sea-gamemode.sh").toString().replace("file://", "")
+    readonly property string replayScript: Qt.resolvedUrl("sea-replay.sh").toString().replace("file://", "")
     readonly property string tickSnd: Qt.resolvedUrl("bp-tick.wav").toString().replace("file://", "")
     readonly property string clickSnd: Qt.resolvedUrl("bp-click.wav").toString().replace("file://", "")
 
@@ -100,23 +109,38 @@ Item {
         heroic: { l: "Heroic", cmd: ["heroic"], cls: "heroic" },
         lutris: { l: "Lutris", cmd: ["lutris"], cls: "lutris" },
         twintail: { l: "TwinTail", cmd: ["twintaillauncher"], cls: "twintail" },
-        prism: { l: "Prism Launcher", cmd: ["prismlauncher"], cls: "prismlauncher" }
+        prism: { l: "Prism Launcher", cmd: ["prismlauncher"], cls: "prismlauncher" },
+        emulator: { l: "RetroArch", cmd: ["retroarch"], cls: "retroarch" }
     })
     function launcherName(g) { return g && bp.launchers[g.source] ? bp.launchers[g.source].l : "its launcher"; }
     // "" is every game. Only launchers something is installed from are offered.
     property string sourceFilter: ""
+    property string searchQuery: ""
+    property string collectionFilter: ""
+    readonly property var collectionNames: ["", "Playing", "Co-op", "Backlog", "Completed"]
     readonly property var sourcesPresent: {
         var seen = [];
         for (var i = 0; i < bp.games.length; i++)
             if (seen.indexOf(bp.games[i].source) < 0) seen.push(bp.games[i].source);
-        return ["steam", "heroic", "lutris", "twintail", "prism"].filter(function (s) { return seen.indexOf(s) >= 0; });
+        return ["steam", "heroic", "lutris", "twintail", "prism", "emulator"].filter(function (s) { return seen.indexOf(s) >= 0; });
     }
-    readonly property string filterName: bp.sourceFilter ? bp.launchers[bp.sourceFilter].l + " only" : "Every launcher"
+    readonly property string filterName: {
+        var parts = [];
+        if (bp.sourceFilter && bp.launchers[bp.sourceFilter]) parts.push(bp.launchers[bp.sourceFilter].l);
+        if (bp.collectionFilter) parts.push(bp.collectionFilter);
+        if (bp.searchQuery) parts.push("“" + bp.searchQuery + "”");
+        return parts.length ? parts.join(" · ") : "Every launcher";
+    }
 
     function resort(keepId) {
         var list = bp.games.slice();
         if (bp.sourceFilter && bp.sourcesPresent.indexOf(bp.sourceFilter) < 0) bp.sourceFilter = "";
         if (bp.sourceFilter) list = list.filter(function (g) { return g.source === bp.sourceFilter; });
+        if (bp.collectionFilter) list = list.filter(function (g) { return (g.collection || "") === bp.collectionFilter; });
+        if (bp.searchQuery) {
+            var q = bp.searchQuery.toLowerCase();
+            list = list.filter(function (g) { return (g.name || "").toLowerCase().indexOf(q) >= 0; });
+        }
         if (bp.shelfSort === "played") list.sort(function (a, b) { return b.seconds - a.seconds; });
         else if (bp.shelfSort === "name") list.sort(function (a, b) { return a.name.localeCompare(b.name); });
         else if (bp.shelfSort === "fav") list.sort(function (a, b) { return (b.favourite ? 1 : 0) - (a.favourite ? 1 : 0); });
@@ -203,7 +227,230 @@ Item {
     property real gameT: 0
     property real gridT: 0
     property real statsT: 0
+    property real galleryT: 0
+    property real padTestT: 0
     property real guideT: 0
+    property var padTestState: ({ axes: { lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, hx: 0, hy: 0 }, buttons: {}, buttonList: [], extra: [] })
+    property real padTestLDrift: 0
+    property real padTestRDrift: 0
+    property string padTestLast: ""
+    property string padOutlineOverride: "auto"
+    property int padRumbleIdx: 0
+    property int padLightbarIdx: 0
+    property color padLightbarColor: bp.accent
+    property bool padExitDown: false
+    property real padExitHold: 0
+    readonly property var padOutlineKeys: ["auto", "switch2_pro", "switch_pro", "dualsense", "xbox_series", "generic"]
+    readonly property var padOutlineLabels: ["Auto", "Switch 2 Pro", "Switch Pro", "DualSense", "Xbox Series", "Generic"]
+    readonly property var padLightbarOpts: ["Accent", "Blue", "Mint", "Amber", "Coral", "White", "Off"]
+    function testPadRumble(idx) {
+        if (!bp.pads.length) { bp.say("No controller connected"); return; }
+        var pid = bp.pads[0].id || "";
+        if (!pid || pid.indexOf("usb:") === 0) { bp.say("Close Steam to test rumble natively"); return; }
+        var strong = idx === 0 ? 0 : idx === 1 ? 85 : 75;
+        var weak   = idx === 1 ? 0 : idx === 0 ? 85 : 70;
+        bp.gamepadCmd("rumble " + pid + " " + strong + " " + weak + " 280");
+        bp.say("Rumble: " + ["Weak", "Strong", "Both"][idx]);
+    }
+    function applyPadLightbar(idx) {
+        bp.padLightbarIdx = idx;
+        var cols = [
+            bp.accent,
+            Qt.rgba(0.24, 0.56, 1.0, 1),
+            Qt.rgba(0.18, 0.84, 0.66, 1),
+            Qt.rgba(1.0, 0.72, 0.22, 1),
+            Qt.rgba(1.0, 0.36, 0.36, 1),
+            Qt.rgba(0.96, 0.97, 1.0, 1),
+            Qt.rgba(0.0, 0.0, 0.0, 1)
+        ];
+        var c = cols[idx] || bp.accent;
+        bp.padLightbarColor = c;
+        if (!bp.pads.length) return;
+        var pid = bp.pads[0].id || "";
+        if (!pid || pid.indexOf("usb:") === 0) return;
+        bp.gamepadCmd("led " + pid + " " + Math.round(c.r * 255) + " " + Math.round(c.g * 255) + " " + Math.round(c.b * 255));
+    }
+    readonly property string activeOutlineFamily: {
+        if (bp.padOutlineOverride !== "auto") return bp.padOutlineOverride;
+        if (bp.pads.length && bp.pads[0].family) {
+            var f = bp.pads[0].family;
+            if (f === "switch2_pro" || f === "switch_pro" || f === "dualsense" || f === "xbox_series") return f;
+        }
+        return "generic";
+    }
+    function feedPadState(m) {
+        if (!m) return;
+        var bmap = {}, blist = m.buttons || [];
+        for (var i = 0; i < blist.length; i++) bmap[blist[i]] = true;
+        var ax = m.axes || ({ lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, hx: 0, hy: 0 });
+        bp.padTestState = { axes: ax, buttons: bmap, buttonList: blist, extra: m.extra || [] };
+        var lm = Math.sqrt(ax.lx * ax.lx + ax.ly * ax.ly);
+        var rm = Math.sqrt(ax.rx * ax.rx + ax.ry * ax.ry);
+        if (lm < 0.30 && lm > bp.padTestLDrift) bp.padTestLDrift = lm;
+        if (rm < 0.30 && rm > bp.padTestRDrift) bp.padTestRDrift = rm;
+        if (blist.length) bp.padTestLast = blist.join(" + ").toUpperCase();
+        else if ((m.extra || []).length) bp.padTestLast = m.extra.join(" + ");
+    }
+    function enterPadTest() {
+        bp.padTestLDrift = 0;
+        bp.padTestRDrift = 0;
+        bp.padTestLast = "";
+        bp.padExitDown = false;
+        bp.padExitHold = 0;
+        bp.padTestState = { axes: { lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, hx: 0, hy: 0 }, buttons: {}, buttonList: [], extra: [] };
+        bp.focusOn = "padtest";
+        bp.gamepadCmd("inspect on");
+    }
+    function exitPadTest() {
+        bp.padExitDown = false;
+        bp.padExitHold = 0;
+        bp.gamepadCmd("inspect off");
+        bp.focusOn = "page";
+    }
+    property var galleryItems: []
+    property string galleryArmDel: ""
+    Timer { id: galleryDelTimer; interval: 3200; onTriggered: bp.galleryArmDel = "" }
+    function galleryAction(kind, it) {
+        if (!it) return;
+        if (kind === "delete") {
+            if (bp.galleryArmDel !== it.path) {
+                bp.galleryArmDel = it.path;
+                galleryDelTimer.restart();
+                bp.say("Press Y again to delete " + it.name);
+                return;
+            }
+            bp.galleryArmDel = "";
+            if (bp.galleryPreview && bp.galleryPreview.path === it.path) {
+                galleryPlayer.stop();
+                bp.galleryPreview = null;
+            }
+            bp.queueRun(["python3", bp.gamingScript, "gallery-delete", it.path]);
+            bp.say("Deleted " + it.name);
+            galleryRefreshTimer.restart();
+        } else if (kind === "trim" && it.kind === "video") {
+            bp.queueRun(["python3", bp.gamingScript, "gallery-trim", it.path, "--seconds", "15"]);
+            bp.say("Saved last 15s trimmed clip");
+            galleryRefreshTimer.restart();
+        } else if (kind === "copy" && it.kind === "image") {
+            bp.queueRun(["python3", bp.gamingScript, "gallery-copy", it.path]);
+            bp.say("Copied screenshot to clipboard");
+        }
+    }
+    Timer { id: galleryRefreshTimer; interval: 650; onTriggered: galleryProc.running = true }
+    property int gallerySel: 0
+    property var galleryPreview: null
+    function openGalleryItem(it) {
+        if (!it) return;
+        galleryPlayer.stop();
+        bp.galleryPreview = it;
+        if (it.kind === "video") {
+            galleryPlayer.source = it.url;
+            galleryPlayer.play();
+        } else {
+            galleryPlayer.source = "";
+        }
+    }
+    function fmtMs(ms) {
+        var s = Math.max(0, Math.floor((ms || 0) / 1000));
+        var m = Math.floor(s / 60);
+        var r = s % 60;
+        return (m < 10 ? "0" : "") + m + ":" + (r < 10 ? "0" : "") + r;
+    }
+    property var bpCtrlCfg: ({ notifications: true, barPill: true, paddles: { gl: "a", gr: "b", c: "qam" } })
+    property var bpGmCfg: ({ tier: "standard", vrr: true, tearing: false, disable_night_light: true, boost_refresh: true, freeze_apps: false, auto_detect: true, scx_sched: "keep" })
+    property var runners: []
+    property var storageInfo: ({})
+    property bool bpReplayOn: false
+    property int bpReplaySecs: 30
+    readonly property var bpPaddleKeys: ["qam", "replay", "screenshot", "record", "gamemode", "mic_mute", "vol_up", "vol_down", "a", "b", "x", "y", "l", "r", "l3", "r3", "menu", "none"]
+    readonly property var bpPaddleLabels: ["Quick Access", "Save Replay", "Screenshot", "Record", "Game Mode", "Mute Mic", "Vol +", "Vol −", "A / Confirm", "B / Back", "X", "Y", "L / LB", "R / RB", "L3", "R3", "Menu / +", "Off"]
+    readonly property var gamePaddleKeys: ["inherit"].concat(bpPaddleKeys)
+    readonly property var gamePaddleLabels: ["Global default"].concat(bpPaddleLabels)
+    function gamePaddleIdx(prof, k) {
+        var p = prof && prof.paddles ? prof.paddles : ({});
+        var v = p[k] || "inherit";
+        var i = bp.gamePaddleKeys.indexOf(v);
+        return i >= 0 ? i : 0;
+    }
+    function bpPaddleIdx(k) {
+        var p = bp.bpCtrlCfg && bp.bpCtrlCfg.paddles ? bp.bpCtrlCfg.paddles : ({ gl: "a", gr: "b", c: "qam" });
+        var v = p[k] || (k === "gl" ? "a" : k === "gr" ? "b" : "qam");
+        var i = bp.bpPaddleKeys.indexOf(v);
+        return i >= 0 ? i : 0;
+    }
+    function bpSaveCtrl(patch) {
+        bp.bpCtrlCfg = Object.assign({}, bp.bpCtrlCfg, patch);
+        bpCtrlFile.setText(JSON.stringify(bp.bpCtrlCfg));
+        bp.profileTick++;
+    }
+    function bpSaveGm(patch) {
+        bp.bpGmCfg = Object.assign({}, bp.bpGmCfg, patch);
+        bpGmFile.setText(JSON.stringify(bp.bpGmCfg, null, 2));
+        bp.profileTick++;
+    }
+    FileView {
+        id: bpCtrlFile
+        path: Quickshell.env("HOME") + "/.config/sea-shell/controllers.json"
+        printErrors: false
+        watchChanges: true
+        onLoaded: { try { bp.bpCtrlCfg = Object.assign({ notifications: true, barPill: true, paddles: { gl: "a", gr: "b", c: "qam" } }, JSON.parse(text())); } catch (e) {} }
+        onFileChanged: reload()
+    }
+    FileView {
+        id: bpGmFile
+        path: Quickshell.env("HOME") + "/.config/sea-shell/gamemode.json"
+        printErrors: false
+        watchChanges: true
+        onLoaded: { try { bp.bpGmCfg = Object.assign({}, bp.bpGmCfg, JSON.parse(text())); } catch (e) {} }
+        onFileChanged: reload()
+    }
+    Process {
+        id: galleryProc
+        command: ["python3", bp.gamingScript, "gallery", "--limit", "40"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { bp.galleryItems = JSON.parse(text.trim() || "[]"); } catch (e) { bp.galleryItems = []; }
+                bp.gallerySel = Math.min(bp.gallerySel, Math.max(0, bp.galleryItems.length - 1));
+            }
+        }
+    }
+    Process {
+        id: runnersProc
+        command: ["python3", bp.gamingScript, "runners"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { bp.runners = JSON.parse(text.trim() || "[]"); } catch (e) { bp.runners = []; }
+                bp.profileTick++;
+            }
+        }
+    }
+    Process {
+        id: storageProc
+        command: ["python3", bp.gamingScript, "storage"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { bp.storageInfo = JSON.parse(text.trim() || "{}"); } catch (e) { bp.storageInfo = {}; }
+                bp.profileTick++;
+            }
+        }
+    }
+    Process {
+        id: replayReadProc
+        command: ["sh", bp.replayScript, "status"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var t = text.trim();
+                if (t.indexOf("active|") === 0) {
+                    bp.bpReplayOn = true;
+                    var s = parseInt(t.slice(7), 10);
+                    if (!isNaN(s) && s > 0) bp.bpReplaySecs = s;
+                } else {
+                    bp.bpReplayOn = false;
+                }
+                bp.profileTick++;
+            }
+        }
+    }
     property real holdP: 0
     property string notice: ""
     property real noticeLeft: 0
@@ -231,6 +478,14 @@ Item {
         bp.gameT = bp.approach(bp.gameT, bp.under("game") ? 1 : 0, dt);
         bp.gridT = bp.approach(bp.gridT, bp.under("grid") ? 1 : 0, dt);
         bp.statsT = bp.approach(bp.statsT, bp.under("stats") ? 1 : 0, dt);
+        bp.galleryT = bp.approach(bp.galleryT, bp.under("gallery") ? 1 : 0, dt);
+        bp.padTestT = bp.approach(bp.padTestT, bp.focusOn === "padtest" ? 1 : 0, dt);
+        if (bp.focusOn === "padtest" && bp.padExitDown) {
+            bp.padExitHold = Math.min(1, bp.padExitHold + dt / 850);
+            if (bp.padExitHold >= 1) bp.exitPadTest();
+        } else if (bp.padExitHold > 0) {
+            bp.padExitHold = Math.max(0, bp.padExitHold - dt / 180);
+        }
         if (bp.noticeLeft > 0) {
             bp.noticeLeft -= dt;
             if (bp.noticeLeft <= 0) bp.notice = "";
@@ -332,12 +587,19 @@ Item {
 
     // ---- entering and leaving ----
     property bool gameModeOn: false
+    property string gameModeTier: "standard"
     property bool weTurnedGameModeOn: false
     FileView {
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/sea-gamemode.json"
         watchChanges: true
         printErrors: false
-        function apply() { try { bp.gameModeOn = !!JSON.parse(text()).on; } catch (e) {} }
+        function apply() {
+            try {
+                var j = JSON.parse(text());
+                bp.gameModeOn = !!j.on;
+                if (j.tier && j.tier !== "off") bp.gameModeTier = j.tier;
+            } catch (e) {}
+        }
         Component.onCompleted: apply()
         onLoaded: apply()
         onFileChanged: reload()
@@ -362,9 +624,11 @@ Item {
         bp.handoffTop = null;
         bp.handoffFor = 0;
         bp.steamHandoff = false;
+        bp.steamHandoff = false;
         bp.steamSeen = false;
         bp.closedSteam = false;
         bp.appHandoff = "";
+        bp.gameShowing = false;
         bp.lastInput = Date.now();
         bp.refresh();
         bp.focusScreen();
@@ -380,6 +644,9 @@ Item {
         bp.run(["python3", bp.gamingScript, "steam-warm"]);
     }
     function leave() {
+        if (bp.focusOn === "padtest") bp.exitPadTest();
+        bp.galleryPreview = null;
+        galleryPlayer.stop();
         bp.uiSound("exit");
         bp.releaseSteamWindows();
         bp.steamHandoff = false;
@@ -392,6 +659,7 @@ Item {
         libProc.running = true;
         sumProc.running = true;
         preProc.running = true;
+        runnersProc.running = true;
     }
 
     // ---- the game ----
@@ -422,11 +690,18 @@ Item {
     property bool closedSteam: false
     function steamBigPicture() {
         bp.releaseSteamWindows();
+        if (!bp.session) {
+            // On the desktop, exit sea-shell Big Picture cleanly before launching Steam so
+            // sea-shell BPM never gets stuck in a hidden steamHandoff state when Steam stays in tray.
+            bp.leave();
+            bp.run(["env", "SDL_JOYSTICK_HIDAPI_SWITCH2=0", "steam", "steam://open/bigpicture"]);
+            return;
+        }
         bp.steamHandoff = true;
         bp.steamSeen = false;
         bp.steamGone = 0;
         bp.steamTries = 0;
-        bp.run(["steam", "steam://open/bigpicture"]);
+        bp.run(["env", "SDL_JOYSTICK_HIDAPI_SWITCH2=0", "steam", "steam://open/bigpicture"]);
         steamRaise.restart();
     }
     function ipcOf(t) {
@@ -783,12 +1058,15 @@ Item {
         { id: "pads", l: "Controllers", i: "sports_esports" },
         { id: "games", l: "Games", i: "joystick" },
         { id: "perf", l: "Performance", i: "speed" },
+        { id: "storage", l: "Storage", i: "hard_drive" },
         { id: "system", l: "System", i: "computer" },
         { id: "power", l: "Power", i: "power_settings_new" }
     ]
     readonly property var dockItems: [
         { id: "grid", l: "All games", i: "apps" },
+        { id: "gallery", l: "Media", i: "photo_library" },
         { id: "stats", l: "Stats", i: "bar_chart" },
+        { id: "qam", l: "Quick Access", i: "dock_to_right" },
         { id: "settings", l: "Settings", i: "settings" },
         { id: "steam", l: "Steam", mark: "steam" },
         { id: "sleep", l: "Sleep", i: "bedtime" },
@@ -797,7 +1075,9 @@ Item {
     readonly property var guideItems: [
         { id: "home", l: "Home", i: "home" },
         { id: "grid", l: "All games", i: "apps" },
+        { id: "gallery", l: "Media", i: "photo_library" },
         { id: "stats", l: "Stats", i: "bar_chart" },
+        { id: "qam", l: "Quick Access", i: "dock_to_right" },
         { id: "settings", l: "Settings", i: "settings" },
         { id: "steam", l: "Steam", mark: "steam" },
         { id: "sleep", l: "Sleep", i: "bedtime" },
@@ -825,6 +1105,8 @@ Item {
         bp.holding = "";
         if (id === "home") bp.focusOn = "shelf";
         else if (id === "grid") { bp.gridSel = bp.index; bp.focusOn = "grid"; Qt.callLater(bp.gridShow); }
+        else if (id === "gallery") { bp.galleryPreview = null; bp.focusOn = "gallery"; galleryProc.running = true; }
+        else if (id === "qam") { bp.openQamRequested(); }
         else if (id === "stats") bp.openStats();
         else if (id === "settings") bp.openSettings(0);
         else if (id === "steam") bp.steamBigPicture();
@@ -855,6 +1137,13 @@ Item {
                 if (!isMove) bp.t = bp.contact;
             } else if (a === "b" && !bp.launched) {
                 bp.ejectCard();
+            }
+            return;
+        }
+        if (bp.focusOn === "padtest") {
+            if (a === "b") {
+                if (!bp.usingPad) bp.exitPadTest();
+                else bp.padExitDown = true;
             }
             return;
         }
@@ -901,7 +1190,16 @@ Item {
             else if (a === "r") bp.gridSel = Math.min(n - 1, was + c * 2);
             else if (a === "y") bp.cycleSort();
             else if (a === "x") bp.cycleFilter();
-            else if (a === "a") {
+            else if (a === "view") {
+                bp.openKeyboard("Search library (leave empty to clear)", false, function (q) {
+                    bp.searchQuery = (q || "").trim();
+                    bp.resort("");
+                    bp.gridSel = 0;
+                    Qt.callLater(bp.gridShow);
+                });
+                bp.kbdText = bp.searchQuery;
+            }
+            else if (a === "a" && n > 0) {
                 bp.index = bp.gridSel;
                 bp.railPos = bp.gridSel;
                 bg.show(bp.gridSel);
@@ -909,6 +1207,61 @@ Item {
             }
             else if (a === "b") bp.focusOn = "shelf";
             if (bp.gridSel !== was) bp.gridShow();
+            return;
+        }
+        if (bp.focusOn === "gallery") {
+            if (bp.galleryPreview) {
+                var isVid = bp.galleryPreview.kind === "video";
+                if (a === "b") {
+                    galleryPlayer.stop();
+                    bp.galleryPreview = null;
+                } else if (a === "x") {
+                    bp.galleryAction(isVid ? "trim" : "copy", bp.galleryPreview);
+                } else if (a === "y") {
+                    bp.galleryAction("delete", bp.galleryPreview);
+                } else if (a === "a") {
+                    if (isVid) {
+                        if (galleryPlayer.playbackState === MediaPlayer.PlayingState) galleryPlayer.pause();
+                        else galleryPlayer.play();
+                    } else {
+                        bp.galleryPreview = null;
+                    }
+                } else if (a === "left") {
+                    if (isVid) {
+                        galleryPlayer.position = Math.max(0, galleryPlayer.position - 5000);
+                    } else if (bp.gallerySel > 0) {
+                        bp.gallerySel--;
+                        bp.openGalleryItem(bp.galleryItems[bp.gallerySel]);
+                    }
+                } else if (a === "right") {
+                    if (isVid) {
+                        galleryPlayer.position = Math.min(Math.max(0, galleryPlayer.duration - 250), galleryPlayer.position + 5000);
+                    } else if (bp.gallerySel < bp.galleryItems.length - 1) {
+                        bp.gallerySel++;
+                        bp.openGalleryItem(bp.galleryItems[bp.gallerySel]);
+                    }
+                } else if (a === "l" && bp.gallerySel > 0) {
+                    bp.gallerySel--;
+                    bp.openGalleryItem(bp.galleryItems[bp.gallerySel]);
+                } else if (a === "r" && bp.gallerySel < bp.galleryItems.length - 1) {
+                    bp.gallerySel++;
+                    bp.openGalleryItem(bp.galleryItems[bp.gallerySel]);
+                }
+                return;
+            }
+            var gn = bp.galleryItems.length, gc = 4;
+            if (a === "left" && bp.gallerySel > 0) bp.gallerySel--;
+            else if (a === "right" && bp.gallerySel < gn - 1) bp.gallerySel++;
+            else if (a === "up") bp.gallerySel = Math.max(0, bp.gallerySel - gc);
+            else if (a === "down") bp.gallerySel = Math.min(Math.max(0, gn - 1), bp.gallerySel + gc);
+            else if (a === "x" && gn > 0) {
+                var git = bp.galleryItems[bp.gallerySel];
+                bp.galleryAction(git.kind === "video" ? "trim" : "copy", git);
+            } else if (a === "y" && gn > 0) {
+                bp.galleryAction("delete", bp.galleryItems[bp.gallerySel]);
+            } else if (a === "a" && gn > 0) {
+                bp.openGalleryItem(bp.galleryItems[bp.gallerySel]);
+            } else if (a === "b") bp.focusOn = "shelf";
             return;
         }
         if (bp.focusOn === "settings") {
@@ -1061,6 +1414,8 @@ Item {
         if (a === "a") {
             bp.holding = "";
             bp.holdP = 0;
+        } else if (a === "b" && bp.focusOn === "padtest") {
+            bp.padExitDown = false;
         }
     }
     function selectable(row) { return row.k !== "head"; }
@@ -1129,9 +1484,10 @@ Item {
     function loadPage() {
         if (bp.pageId === "sound") { volProc.running = true; sinkProc.running = true; micProc.running = true; }
         else if (bp.pageId === "display") { brightProc.running = true; monProc.running = true; }
-        else if (bp.pageId === "games") defProc.running = true;
+        else if (bp.pageId === "games") { defProc.running = true; runnersProc.running = true; }
         else if (bp.pageId === "system") sysProc.running = true;
-        else if (bp.pageId === "perf") { perfProc.running = true; preProc.running = true; }
+        else if (bp.pageId === "storage") storageProc.running = true;
+        else if (bp.pageId === "perf") { perfProc.running = true; preProc.running = true; sinkProc.running = true; replayReadProc.running = true; }
         else if (bp.pageId === "net") {
             bp.netAge = 0;
             wifiProc.running = true;
@@ -1635,18 +1991,46 @@ Item {
             return bt;
         }
         if (id === "games") {
-            var df = bp.defaults, gsd = bp.gsParse(df.gamescope);
+            var df = bp.defaults, gsd = bp.gsParse(df.gamescope), dfEnv = df.env || {};
+            var dRunOpts = ["Launcher default"].concat(bp.runners.map(function (r) { return r.name; }));
+            var dRunIds  = [""].concat(bp.runners.map(function (r) { return r.id; }));
+            var dRunAt   = Math.max(0, dRunIds.indexOf("" + (df.runner || "")));
             return [
                 { k: "head", l: "Every game starts with these until you change its own" },
-                { k: "toggle", id: "d_mangohud", key: "mangohud", l: "MangoHud", i: "monitoring", on: !!df.mangohud },
+                { k: "choice", id: "d_runner", l: "Default Proton / Runner", i: "deployed_code", opts: dRunOpts, ids: dRunIds, at: dRunAt },
+                { k: "toggle", id: "d_mangohud", key: "mangohud", l: "MangoHud overlay", i: "monitoring", on: !!df.mangohud },
+                { k: "toggle", id: "d_mhsilent", key: "mh_silent", l: "Silent FPS logging (no HUD)", i: "analytics", on: !!df.mh_silent },
                 { k: "toggle", id: "d_gmplay", key: "game_mode_on_play", l: "Game mode on play", i: "stadia_controller", on: df.game_mode_on_play !== false },
                 { k: "toggle", id: "d_gamemode", key: "gamemode", l: "gamemoderun", i: "bolt", on: df.gamemode !== false },
+                { k: "toggle", id: "d_nvprime", key: "nvidia_prime", l: "NVIDIA Prime offload (RTX)", i: "memory", on: !!df.nvidia_prime },
+                { k: "toggle", id: "d_nvll", key: "nvidia_low_latency", l: "NVIDIA Low Latency & Shader Boost", i: "flash_on", on: !!df.nvidia_low_latency },
+                { k: "toggle", id: "d_env", envKey: "PROTON_USE_NTSYNC", l: "Proton NTSync (frame pacing)", i: "speed", on: dfEnv.PROTON_USE_NTSYNC === "1" },
                 { k: "choice", id: "d_gs", l: "Run in Gamescope", i: "aspect_ratio", opts: ["Off", "Fullscreen", "Window"], at: !gsd.on ? 0 : gsd.full ? 1 : 2 },
                 { k: "head", l: "Library" },
                 { k: "info", l: "Games found", value: "" + bp.games.length },
-                { k: "action", id: "rescan", l: "Look for new games", i: "refresh" },
+                { k: "info", l: "Installed runners", value: "" + bp.runners.length },
+                { k: "action", id: "rescan", l: "Look for new games & runners", i: "refresh" },
                 { k: "action", id: "steamui", l: "Open Steam", i: "storefront", value: "Store, sign-in, downloads" }
             ];
+        }
+        if (id === "storage") {
+            var st = bp.storageInfo || {};
+            var outS = [{ k: "head", l: "Disk & caches" }];
+            if (st.total_bytes > 0)
+                outS.push({ k: "info", l: "Library disk free", i: "hard_drive", value: bp.fmtSize(st.free_bytes) + " of " + bp.fmtSize(st.total_bytes), bad: st.free_bytes < 20e9 });
+            outS.push({ k: "action", id: "clean_shaders", l: "Clear Steam shader cache", i: "cleaning_services", value: bp.fmtSize(st.shader_cache_bytes || 0) });
+            outS.push({ k: "action", id: "clean_logs", l: "Clear MangoHud FPS logs", i: "delete_sweep", value: bp.fmtSize(st.mangohud_logs_bytes || 0) + " (" + (st.mangohud_logs_count || 0) + ")" });
+            outS.push({ k: "action", id: "clean_art", l: "Clear art & thumbnail cache", i: "image", value: bp.fmtSize(st.art_cache_bytes || 0) });
+            outS.push({ k: "action", id: "open_gallery", l: "Screenshots & replay clips", i: "photo_library", value: bp.fmtSize(st.captures_bytes || 0) });
+            var topG = st.top_games || [];
+            if (topG.length) {
+                var maxSz = topG[0].size || 1;
+                outS.push({ k: "head", l: "Largest installed games" });
+                topG.forEach(function (g) {
+                    outS.push({ k: "bar", appid: g.appid, l: g.name, value: bp.fmtSize(g.size), share: (g.size || 0) / maxSz, cover: "" });
+                });
+            }
+            return outS;
         }
         if (id === "system") {
             var sys = [];
@@ -1667,8 +2051,31 @@ Item {
         }
         if (id === "perf") {
             var modes = ["auto", "quiet", "max"];
+            var gmTierAt = !bp.gameModeOn ? 0 : (bp.bpGmCfg.tier === "ultra" ? 2 : 1);
+            var gmSinkOpts = ["Keep current"].concat(bp.sinks.map(function (s) { return s.desc || s.name; }));
+            var gmSinkAt = 0;
+            if (bp.bpGmCfg.audio_sink) {
+                for (var sk = 0; sk < bp.sinks.length; sk++) {
+                    if (bp.sinks[sk].name === bp.bpGmCfg.audio_sink) { gmSinkAt = sk + 1; break; }
+                }
+            }
+            var scxKeys = ["keep", "lavd", "bpfland", "flash", "rusty"];
+            var scxOpts = ["Keep current", "scx_lavd (Gaming)", "scx_bpfland", "scx_flash", "scx_rusty"];
+            var scxAt = Math.max(0, scxKeys.indexOf(bp.bpGmCfg.scx_sched || "keep"));
+            var repAt = !bp.bpReplayOn ? 0 : (bp.bpReplaySecs >= 60 ? 2 : 1);
             var perf = [
+                { k: "choice", id: "gm_tier", l: "Game mode tier", i: "sports_esports", opts: ["Off", "Standard", "Ultra"], at: gmTierAt },
                 { k: "choice", id: "perf", l: "Fans and power", i: "mode_fan", opts: ["Auto", "Quiet", "Max"], at: Math.max(0, modes.indexOf(bp.perfMode)) },
+                { k: "choice", id: "gm_scx", l: "sched-ext CPU scheduler", i: "memory", opts: scxOpts, keys: scxKeys, at: scxAt },
+                { k: "choice", id: "bp_replay", l: "Instant Replay buffer (NVENC)", i: "replay", opts: ["Off", "Last 30s", "Last 60s"], vals: [0, 30, 60], at: repAt },
+                { k: "head", l: "Game mode tweaks" },
+                { k: "toggle", id: "gm_vrr", l: "Fullscreen VRR", i: "sync", on: bp.bpGmCfg.vrr !== false },
+                { k: "toggle", id: "gm_night", l: "Pause Night Light while playing", i: "nightlight", on: bp.bpGmCfg.disable_night_light !== false },
+                { k: "toggle", id: "gm_hz", l: "Boost monitor to max Hz", i: "speed", on: bp.bpGmCfg.boost_refresh !== false },
+                { k: "toggle", id: "gm_tear", l: "Allow tearing (low latency)", i: "flash_on", on: !!bp.bpGmCfg.tearing },
+                { k: "toggle", id: "gm_freeze", l: "Freeze heavy background apps", i: "ac_unit", on: !!bp.bpGmCfg.freeze_apps },
+                { k: "toggle", id: "gm_auto", l: "Auto-detect emulators & non-Steam games", i: "auto_awesome", on: bp.bpGmCfg.auto_detect !== false },
+                { k: "choice", id: "gm_sink", l: "Gaming audio output", i: "headphones", opts: gmSinkOpts, at: gmSinkAt },
                 { k: "head", l: "This machine" },
                 { k: "info", l: "Game mode", value: bp.gameModeOn ? "On" : "Off" }
             ];
@@ -1681,7 +2088,19 @@ Item {
             if (!bp.pads.length) list.push({ k: "info", l: "No controller connected", value: "" });
             for (var p = 0; p < bp.pads.length; p++)
                 list.push({ k: "info", l: bp.pads[p].name, i: "sports_esports", value: bp.padDetail(bp.pads[p]), bad: bp.padLow(bp.pads[p]) });
-            list.push({ k: "toggle", id: "home", l: "Home button opens this", i: "home", on: bp.cfg.home !== false });
+            list.push({ k: "head", l: "Live test & feedback" });
+            list.push({ k: "action", id: "pad_test", l: "Test controller live", i: "gamepad", value: "Buttons, sticks, triggers & drift" });
+            list.push({ k: "choice", id: "pad_outline", l: "Controller outline", i: "sports_esports", opts: bp.padOutlineLabels, at: Math.max(0, bp.padOutlineKeys.indexOf(bp.padOutlineOverride)) });
+            list.push({ k: "choice", id: "pad_rumble", l: "Test rumble", i: "vibration", opts: ["Weak", "Strong", "Both"], at: bp.padRumbleIdx });
+            list.push({ k: "choice", id: "pad_led", l: "Lightbar colour", i: "lightbulb", opts: bp.padLightbarOpts, at: bp.padLightbarIdx });
+            list.push({ k: "head", l: "Back paddles & C button (Switch 2 Pro)" });
+            list.push({ k: "choice", id: "pad_gl", l: "GL · Left grip paddle",  i: "tune", opts: bp.bpPaddleLabels, at: bp.bpPaddleIdx("gl") });
+            list.push({ k: "choice", id: "pad_gr", l: "GR · Right grip paddle", i: "tune", opts: bp.bpPaddleLabels, at: bp.bpPaddleIdx("gr") });
+            list.push({ k: "choice", id: "pad_c",  l: "C · GameChat button",    i: "dock_to_right", opts: bp.bpPaddleLabels, at: bp.bpPaddleIdx("c") });
+            list.push({ k: "head", l: "Behaviour" });
+            list.push({ k: "toggle", id: "home", l: "Home button opens Big Picture", i: "home", on: bp.cfg.home !== false });
+            list.push({ k: "toggle", id: "pad_notif", l: "Connect & low-battery alerts", i: "notifications", on: bp.bpCtrlCfg.notifications !== false });
+            list.push({ k: "toggle", id: "pad_bar", l: "Show battery pill in menu bar", i: "view_agenda", on: bp.bpCtrlCfg.barPill !== false });
             if (bp.adapter || bp.dry) {
                 list.push({ k: "head", l: "Bluetooth" });
                 list.push({ k: "toggle", id: "bt", l: "Bluetooth", i: "bluetooth", on: !!bp.adapter && bp.adapter.enabled });
@@ -1714,9 +2133,17 @@ Item {
         if (!g) return [];
         bp.profileTick;
         var fav = { k: "action", id: "fav", l: g.favourite ? "Remove from favourites" : "Add to favourites", i: "star" };
-        if (g.source !== "steam") return [fav, { k: "action", id: "launcher", l: "Open " + bp.launcherName(g), i: "open_in_new" }];
+        var colAt = Math.max(0, bp.collectionNames.indexOf(g.collection || ""));
+        var colRow = { k: "choice", id: "g_col", l: "Collection", i: "bookmarks", opts: ["None", "Playing", "Co-op", "Backlog", "Completed"], at: colAt };
+        if (g.source !== "steam") return [
+            fav,
+            colRow,
+            { k: "action", id: "launcher", l: "Open " + bp.launcherName(g), i: "open_in_new" },
+            { k: "action", id: "reset", l: "Use my default settings", i: "restart_alt" }
+        ];
         return [
             fav,
+            colRow,
             { k: "action", id: "verify", l: "Verify game files", i: "verified" },
             { k: "action", id: "reset", l: "Use my default settings", i: "restart_alt" }
         ];
@@ -1751,21 +2178,29 @@ Item {
     function gameOptions() {
         var g = bp.game;
         if (!g) return [];
-        // Heroic, Lutris, Twintail and Prism start these themselves, so nothing here could reach the launch.
-        if (g.source !== "steam") return [
-            { k: "info", l: "This game's launch options are in " + bp.launcherName(g), value: "" },
-            { k: "action", id: "launcher", l: "Open " + bp.launcherName(g), i: "open_in_new" }
-        ];
         var out = [];
         var prof = g.profile || {}, env = prof.env || {};
         var gs = bp.gsParse(prof.gamescope);
 
-        out.push({ k: "head", l: "Overlay" });
-        out.push({ k: "toggle", id: "mangohud", l: "MangoHud", i: "monitoring", on: !!prof.mangohud });
+        // Runner / Compatibility tool selector (dwproton, proton-cachyos-slr, Proton Experimental, etc.)
+        var runOpts = ["Launcher default"].concat(bp.runners.map(function (r) { return r.name; }));
+        var runIds  = [""].concat(bp.runners.map(function (r) { return r.id; }));
+        var curRun  = "" + (prof.runner || "");
+        if (curRun && runIds.indexOf(curRun) < 0) { runOpts.push(curRun); runIds.push(curRun); }
+        out.push({ k: "head", l: "Runner & Launch (" + bp.launcherName(g) + ")" });
+        out.push({ k: "choice", id: "g_runner", l: "Proton / Runner", i: "deployed_code", opts: runOpts, ids: runIds, at: Math.max(0, runIds.indexOf(curRun)) });
+        out.push({ k: "action", id: "g_args", l: "Custom launch arguments", i: "terminal", value: prof.steam_launch_options || "None" });
+
+        out.push({ k: "head", l: "Overlay & FPS Logging" });
+        out.push({ k: "toggle", id: "mangohud", l: "MangoHud overlay", i: "monitoring", on: !!prof.mangohud });
+        out.push({ k: "toggle", id: "mh_silent", l: "Silent FPS logging (no HUD)", i: "analytics", on: !!prof.mh_silent });
+        if (prof.mangohud || prof.mh_silent) {
+            var caps = ["", "0", "40", "60", "90", "120", "144"];
+            out.push({ k: "choice", id: "mh_fps", l: "FPS limit", i: "speed", opts: ["Your config", "No limit", "40", "60", "90", "120", "144"], at: Math.max(0, caps.indexOf("" + (prof.mh_fps || ""))) });
+        }
         if (prof.mangohud) {
-            var caps = ["", "0", "60", "120", "144"], looks = ["", "fps", "compact", "full"];
+            var looks = ["", "fps", "compact", "full"];
             var corners = ["", "top-left", "top-right", "bottom-left", "bottom-right"];
-            out.push({ k: "choice", id: "mh_fps", l: "FPS limit", i: "speed", opts: ["Your config", "No limit", "60", "120", "144"], at: Math.max(0, caps.indexOf("" + (prof.mh_fps || ""))) });
             out.push({ k: "choice", id: "mh_look", l: "Look", i: "tune", opts: ["Your config", "FPS only", "Compact", "Full"], at: Math.max(0, looks.indexOf("" + (prof.mh_look || ""))) });
             out.push({ k: "choice", id: "mh_corner", l: "Corner", i: "picture_in_picture", opts: ["Your config", "Top left", "Top right", "Bottom left", "Bottom right"], at: Math.max(0, corners.indexOf("" + (prof.mh_corner || ""))) });
         }
@@ -1781,19 +2216,40 @@ Item {
             out.push({ k: "choice", id: "gs_game", l: "Game renders at", i: "photo_size_select_large", opts: gameOpts, at: gameAt });
             var filters = ["", "fsr", "nis", "pixel"];
             out.push({ k: "choice", id: "gs_filter", l: "Upscaling", i: "auto_awesome", opts: ["Off", "FSR", "NIS", "Pixel"], at: Math.max(0, filters.indexOf(gs.filter || "")) });
-            var rates = [0, 30, 60, 90, 120, 144];
-            out.push({ k: "choice", id: "gs_fps", l: "Frame limit", i: "timer", opts: ["Off", "30", "60", "90", "120", "144"], at: Math.max(0, rates.indexOf(gs.fps)) });
+            var rates = [0, 30, 40, 60, 90, 120, 144];
+            out.push({ k: "choice", id: "gs_fps", l: "Frame limit", i: "timer", opts: ["Off", "30", "40", "60", "90", "120", "144"], at: Math.max(0, rates.indexOf(gs.fps)) });
             if (gs.rest.length) out.push({ k: "info", l: "Other arguments", value: gs.rest.join(" ") });
         }
 
-        out.push({ k: "head", l: "Performance" });
+        out.push({ k: "head", l: "Performance & NVIDIA RTX" });
         out.push({ k: "toggle", id: "game_mode_on_play", l: "Game mode on play", i: "stadia_controller", on: prof.game_mode_on_play !== false });
+        var pTiers = ["", "off", "standard", "ultra"];
+        out.push({ k: "choice", id: "gp_tier", l: "Per-game Game Mode tier", i: "bolt", opts: ["Global default", "Off", "Standard", "Ultra"], keys: pTiers, at: Math.max(0, pTiers.indexOf(prof.gm_tier || "")) });
+        var pFans = ["", "auto", "quiet", "max"];
+        out.push({ k: "choice", id: "gp_fan", l: "Per-game Fan curve", i: "mode_fan", opts: ["Global default", "Auto", "Quiet", "Max"], keys: pFans, at: Math.max(0, pFans.indexOf(prof.fan_mode || "")) });
+        var pPwr = ["", "power-saver", "balanced", "performance"];
+        out.push({ k: "choice", id: "gp_pwr", l: "Per-game Power profile", i: "speed", opts: ["Global default", "Saver", "Balanced", "Performance"], keys: pPwr, at: Math.max(0, pPwr.indexOf(prof.power_profile || "")) });
+        var pVrr = ["", "on", "off"];
+        out.push({ k: "choice", id: "gp_vrr", l: "Per-game Fullscreen VRR", i: "sync", opts: ["Global default", "On", "Off"], keys: pVrr, at: Math.max(0, pVrr.indexOf(prof.gm_vrr || "")) });
         out.push({ k: "toggle", id: "gamemode", l: "gamemoderun", i: "bolt", on: prof.gamemode !== false });
+        out.push({ k: "toggle", id: "nvidia_prime", l: "NVIDIA Prime offload (RTX GPU)", i: "memory", on: !!prof.nvidia_prime });
+        out.push({ k: "toggle", id: "nvidia_low_latency", l: "NVIDIA Low Latency & Shader Boost", i: "flash_on", on: !!prof.nvidia_low_latency });
 
-        out.push({ k: "head", l: "Proton" });
+        out.push({ k: "head", l: "Proton & Upscaling" });
+        out.push({ k: "toggle", id: "env", envKey: "PROTON_USE_NTSYNC", l: "NTSync (Kernel 7.3 frame pacing)", i: "speed", on: env.PROTON_USE_NTSYNC === "1" });
         out.push({ k: "toggle", id: "env", envKey: "PROTON_ENABLE_WAYLAND", l: "Native Wayland", i: "layers", on: env.PROTON_ENABLE_WAYLAND === "1" });
         out.push({ k: "toggle", id: "env", envKey: "PROTON_ENABLE_HDR", l: "HDR", i: "hdr_on", on: env.PROTON_ENABLE_HDR === "1" });
-        Object.keys(env).filter(function (k) { return k !== "PROTON_ENABLE_WAYLAND" && k !== "PROTON_ENABLE_HDR"; })
+        out.push({ k: "toggle", id: "env_nvapi", l: "NVIDIA NVAPI / Reflex", i: "auto_awesome", on: env.PROTON_ENABLE_NVAPI === "1" || env.DXVK_ENABLE_NVAPI === "1" });
+        out.push({ k: "toggle", id: "env", envKey: "PROTON_DLSS_UPGRADE", l: "DLSS Auto-Upgrade", i: "high_quality", on: env.PROTON_DLSS_UPGRADE === "1" });
+        out.push({ k: "toggle", id: "env", envKey: "WINE_FULLSCREEN_FSR", l: "Wine Fullscreen FSR", i: "aspect_ratio", on: env.WINE_FULLSCREEN_FSR === "1" });
+
+        out.push({ k: "head", l: "Per-Game Back Paddles (Switch 2 Pro)" });
+        out.push({ k: "choice", id: "gp_gl", l: "GL · Left grip paddle",  i: "tune", opts: bp.gamePaddleLabels, at: bp.gamePaddleIdx(prof, "gl") });
+        out.push({ k: "choice", id: "gp_gr", l: "GR · Right grip paddle", i: "tune", opts: bp.gamePaddleLabels, at: bp.gamePaddleIdx(prof, "gr") });
+        out.push({ k: "choice", id: "gp_c",  l: "C · GameChat button",    i: "dock_to_right", opts: bp.gamePaddleLabels, at: bp.gamePaddleIdx(prof, "c") });
+
+        var knownEnv = ["PROTON_USE_NTSYNC", "PROTON_ENABLE_WAYLAND", "PROTON_ENABLE_HDR", "PROTON_ENABLE_NVAPI", "DXVK_ENABLE_NVAPI", "PROTON_DLSS_UPGRADE", "WINE_FULLSCREEN_FSR"];
+        Object.keys(env).filter(function (k) { return knownEnv.indexOf(k) < 0; })
             .forEach(function (k) { out.push({ k: "info", l: k, value: "" + env[k] }); });
         return out;
     }
@@ -1867,16 +2323,38 @@ Item {
             } else if (row.id === "micmute") {
                 bp.micMuted = on;
                 bp.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", on ? "1" : "0"]);
+            } else if (row.id === "d_env") {
+                var de = Object.assign({}, bp.defaults.env || {});
+                if (on) de[row.envKey] = "1"; else delete de[row.envKey];
+                bp.patchDefaults("env", de);
             } else if (row.id.indexOf("d_") === 0) {
                 bp.patchDefaults(row.key, on);
             } else if (row.id === "home") {
                 bp.setCfg({ home: on });
+            } else if (row.id === "pad_notif") {
+                bp.bpSaveCtrl({ notifications: on });
+            } else if (row.id === "pad_bar") {
+                bp.bpSaveCtrl({ barPill: on });
+            } else if (row.id === "gm_vrr") {
+                bp.bpSaveGm({ vrr: on });
+            } else if (row.id === "gm_night") {
+                bp.bpSaveGm({ disable_night_light: on });
+            } else if (row.id === "gm_hz") {
+                bp.bpSaveGm({ boost_refresh: on });
+            } else if (row.id === "gm_tear") {
+                bp.bpSaveGm({ tearing: on });
+            } else if (row.id === "gm_freeze") {
+                bp.bpSaveGm({ freeze_apps: on });
+            } else if (row.id === "gm_auto") {
+                bp.bpSaveGm({ auto_detect: on });
             } else if (row.id === "bt") {
                 if (bp.adapter && !bp.dry) bp.adapter.enabled = on;
             } else if (row.id === "env") {
                 var e = {};
                 e[row.envKey] = on ? "1" : null;
                 bp.patchGame("env", e);
+            } else if (row.id === "env_nvapi") {
+                bp.patchGame("env", { PROTON_ENABLE_NVAPI: on ? "1" : null, DXVK_ENABLE_NVAPI: on ? "1" : null });
             } else {
                 bp.patchGame(row.id, on);
             }
@@ -1948,8 +2426,76 @@ Item {
         } else if (row.id === "perf") {
             bp.perfMode = ["auto", "quiet", "max"][at];
             bp.run(["sh", bp.perfScript, bp.perfMode]);
+        } else if (row.id === "gm_tier") {
+            var tier = ["off", "standard", "ultra"][at];
+            if (tier !== "off") bp.bpSaveGm({ tier: tier });
+            bp.run(["sh", bp.gameModeScript, "tier", tier]);
+            bp.gameModeOn = tier !== "off";
+            bp.say("Game mode: " + Tok.cap(tier));
+        } else if (row.id === "gm_scx") {
+            var skey = row.keys[at];
+            bp.bpSaveGm({ scx_sched: skey });
+            if (skey !== "keep")
+                bp.run(["sh", "-c", "pkcheck --action-id org.scx.loader.manage-schedulers --process $$ >/dev/null 2>&1 && (scxctl switch --sched '" + skey + "' --mode gaming >/dev/null 2>&1 || scxctl start --sched '" + skey + "' --mode gaming >/dev/null 2>&1) || true"]);
+            bp.say("CPU scheduler: " + row.opts[at]);
+        } else if (row.id === "bp_replay") {
+            var rv = row.vals[at];
+            if (rv <= 0) {
+                bp.run(["sh", bp.replayScript, "stop"]);
+                bp.bpReplayOn = false;
+                bp.say("Instant Replay off");
+            } else {
+                bp.run(["sh", bp.replayScript, "start", "" + rv]);
+                bp.bpReplayOn = true;
+                bp.bpReplaySecs = rv;
+                bp.say("Instant Replay: last " + rv + "s");
+            }
+            bp.profileTick++;
+        } else if (row.id === "d_runner") {
+            bp.patchDefaults("runner", row.ids[at]);
+            bp.say("Default runner: " + row.opts[at]);
+        } else if (row.id === "g_runner") {
+            bp.patchGame("runner", row.ids[at]);
+            bp.say("Runner: " + row.opts[at]);
+        } else if (row.id === "g_col") {
+            var ctag = bp.collectionNames[at];
+            if (bp.game) {
+                bp.game.collection = ctag;
+                bp.profileTick++;
+                bp.queueRun(["python3", bp.gamingScript, "collection", "" + bp.game.appid, ctag]);
+                bp.say(ctag ? ("Added to " + ctag) : "Removed from collection");
+            }
+        } else if (row.id === "gp_tier") {
+            bp.patchGame("gm_tier", row.keys[at]);
+        } else if (row.id === "gp_fan") {
+            bp.patchGame("fan_mode", row.keys[at]);
+        } else if (row.id === "gp_pwr") {
+            bp.patchGame("power_profile", row.keys[at]);
+        } else if (row.id === "gp_vrr") {
+            bp.patchGame("gm_vrr", row.keys[at]);
+        } else if (row.id === "gp_gl" || row.id === "gp_gr" || row.id === "gp_c") {
+            var gpk = row.id.slice(3);
+            var gNext = {};
+            gNext[gpk] = bp.gamePaddleKeys[at];
+            bp.patchGame("paddles", gNext);
+        } else if (row.id === "gm_sink") {
+            var sinkName = at === 0 ? "" : (bp.sinks[at - 1] ? bp.sinks[at - 1].name : "");
+            bp.bpSaveGm({ audio_sink: sinkName });
+            bp.say(at === 0 ? "Audio output: Keep current" : ("Gaming audio: " + row.opts[at]));
+        } else if (row.id === "pad_outline") {
+            bp.padOutlineOverride = bp.padOutlineKeys[at];
+        } else if (row.id === "pad_rumble") {
+            bp.padRumbleIdx = at;
+            bp.testPadRumble(at);
+        } else if (row.id === "pad_led") {
+            bp.applyPadLightbar(at);
+        } else if (row.id === "pad_gl" || row.id === "pad_gr" || row.id === "pad_c") {
+            var pk = row.id.slice(4);
+            var nextP = Object.assign({ gl: "a", gr: "b", c: "qam" }, bp.bpCtrlCfg.paddles || {});
+            nextP[pk] = bp.bpPaddleKeys[at];
+            bp.bpSaveCtrl({ paddles: nextP });
         } else if (row.id === "mh_fps") {
-            bp.patchGame("mh_fps", ["", "0", "60", "120", "144"][at]);
+            bp.patchGame("mh_fps", ["", "0", "40", "60", "90", "120", "144"][at]);
         } else if (row.id === "mh_look") {
             bp.patchGame("mh_look", ["", "fps", "compact", "full"][at]);
         } else if (row.id === "mh_corner") {
@@ -1976,7 +2522,7 @@ Item {
         } else if (id === "gs_filter") {
             g.filter = ["", "fsr", "nis", "pixel"][at];
         } else if (id === "gs_fps") {
-            g.fps = [0, 30, 60, 90, 120, 144][at];
+            g.fps = [0, 30, 40, 60, 90, 120, 144][at];
         }
         bp.patchGame("gamescope", bp.gsBuild(g));
     }
@@ -1992,6 +2538,13 @@ Item {
                 else env[k] = value[k];
             }
             prof.env = env;
+        } else if (key === "paddles") {
+            var pd = Object.assign({}, prof.paddles || {});
+            for (var pk in value) {
+                if (!value[pk] || value[pk] === "inherit") delete pd[pk];
+                else pd[pk] = value[pk];
+            }
+            prof.paddles = pd;
         } else {
             prof[key] = value;
         }
@@ -2074,7 +2627,22 @@ Item {
             });
         } else if (id === "rescan") {
             libProc.running = true;
-            bp.say("Looking for new games");
+            runnersProc.running = true;
+            bp.say("Scanning games & runners");
+        } else if (id === "g_args") {
+            var curA = (bp.game && bp.game.profile && bp.game.profile.steam_launch_options) ? bp.game.profile.steam_launch_options : "";
+            bp.openKeyboard("Custom launch arguments (leave blank to clear)", false, function (txt) {
+                bp.patchGame("steam_launch_options", (txt || "").trim());
+                bp.say(txt ? "Launch arguments saved" : "Launch arguments cleared");
+            });
+            bp.kbdText = curA;
+        } else if (id === "clean_shaders" || id === "clean_logs" || id === "clean_art") {
+            var tgt = id.slice(6);
+            bp.queueRun(["python3", bp.gamingScript, "clean-cache", tgt]);
+            bp.say("Cleared " + (tgt === "shaders" ? "Steam shader cache" : tgt === "logs" ? "MangoHud logs" : "art & thumbnail cache"));
+            storageRefreshTimer.restart();
+        } else if (id === "open_gallery") {
+            bp.go("gallery");
         } else if (id === "steamui") {
             bp.steamBigPicture();
         } else if (id === "reset") {
@@ -2091,6 +2659,8 @@ Item {
                 bp.netAge = 4;
             } else if (!n.secure) bp.joinNetwork(n.ssid, "");
             else bp.openKeyboard("Password for " + n.ssid, true, function (pw) { if (pw) bp.joinNetwork(n.ssid, pw); });
+        } else if (id === "pad_test") {
+            bp.enterPadTest();
         } else if (id === "search") {
             if (bp.adapter && !bp.dry) bp.adapter.discovering = !bp.adapter.discovering;
         } else if (id === "dev") {
@@ -2102,6 +2672,7 @@ Item {
     }
     // Long enough for the queued write to land before the library is read back.
     Timer { id: resetRead; interval: 500; onTriggered: libProc.running = true }
+    Timer { id: storageRefreshTimer; interval: 650; onTriggered: storageProc.running = true }
 
     // ---- wording ----
     function fmt(sec) {
@@ -2146,9 +2717,16 @@ Item {
     }
     // Real button icons for whichever pad is in use. A hint naming the wrong button is worse than none.
     readonly property string padFamily: {
+        if (bp.pads.length && bp.pads[0].family) {
+            var f = bp.pads[0].family;
+            if (f === "dualsense") return "ps";
+            if (f === "switch_pro" || f === "switch2_pro") return "switch";
+            if (f === "steamdeck") return "deck";
+            if (f === "xbox_series") return "xbox";
+        }
         var n = bp.pads.length ? bp.pads[0].name : "";
         if (/dualsense|dualshock|playstation|^wireless controller$/i.test(n)) return "ps";
-        if (/nintendo|pro controller|joy-con/i.test(n)) return "switch";
+        if (/nintendo|pro controller|joy-con|switch/i.test(n)) return "switch";
         if (/steam deck|valve/i.test(n)) return "deck";
         return "xbox";
     }
@@ -2157,8 +2735,8 @@ Item {
         xbox: { a: "xbox_button_color_a", b: "xbox_button_color_b", x: "xbox_button_color_x", y: "xbox_button_color_y", view: "xbox_button_view", menu: "xbox_button_menu", l: "xbox_lb", r: "xbox_rb", dpad: "xbox_dpad" },
         // The evdev codes follow position, so on PlayStation 307 is the triangle and 308 the square.
         ps: { a: "playstation_button_color_cross", b: "playstation_button_color_circle", x: "playstation_button_color_triangle", y: "playstation_button_color_square", view: "playstation5_button_create", menu: "playstation5_button_options", l: "playstation_trigger_l1", r: "playstation_trigger_r1", dpad: "playstation_dpad" },
-        // And on Nintendo pads the bottom button is B and the right one A.
-        "switch": { a: "switch_button_b", b: "switch_button_a", x: "switch_button_x", y: "switch_button_y", view: "switch_button_minus", menu: "switch_button_plus", l: "switch_button_l", r: "switch_button_r", dpad: "switch_dpad" },
+        // On Nintendo pads A (right) is confirm and B (bottom) is back; sea-gamepad maps them accordingly.
+        "switch": { a: "switch_button_a", b: "switch_button_b", x: "switch_button_x", y: "switch_button_y", view: "switch_button_minus", menu: "switch_button_plus", l: "switch_button_l", r: "switch_button_r", dpad: "switch_dpad" },
         deck: { a: "steamdeck_button_a", b: "steamdeck_button_b", x: "steamdeck_button_x", y: "steamdeck_button_y", view: "steamdeck_button_view", menu: "steamdeck_button_options", l: "steamdeck_button_l1", r: "steamdeck_button_r1", dpad: "steamdeck_dpad" }
     })
     function glyph(a) {
@@ -2177,11 +2755,20 @@ Item {
         if (bp.focusOn === "shelf") return [bp.hint("a", "Open"), bp.hint("x", "Play"), bp.hint("y", "All games"), bp.hint("view", "Stats"), bp.hint("menu", "Menu")];
         if (bp.focusOn === "dock") return [bp.hint("a", "Select"), bp.hint("b", "Back")];
         if (bp.focusOn === "grid") {
-            var gh = [bp.hint("a", "Open"), bp.hint("y", bp.sortNames[bp.shelfSort])];
+            var gh = [bp.hint("a", "Open"), bp.hint("view", bp.searchQuery ? "Search: " + bp.searchQuery : "Search"), bp.hint("y", bp.sortNames[bp.shelfSort])];
             if (bp.sourcesPresent.length > 1) gh.push(bp.hint("x", bp.filterName));
             return gh.concat([bp.hint("b", "Back")]);
         }
         if (bp.focusOn === "guide") return [bp.hint("a", "Select"), bp.hint("b", "Back")];
+        if (bp.focusOn === "padtest") return [bp.hint("b", bp.usingPad ? "Hold to exit" : "Exit")];
+        if (bp.focusOn === "gallery") {
+            if (bp.galleryPreview && bp.galleryPreview.kind === "video")
+                return [bp.hint("a", galleryPlayer.playbackState === MediaPlayer.PlayingState ? "Pause" : "Play"), bp.hint("x", "Trim 15s"), bp.hint("y", "Delete"), bp.hint("b", "Close")];
+            if (bp.galleryPreview)
+                return [bp.hint("dpad", "Browse"), bp.hint("x", "Copy"), bp.hint("y", "Delete"), bp.hint("b", "Close")];
+            var gcur = bp.galleryItems[bp.gallerySel];
+            return [bp.hint("a", "Open"), bp.hint("x", gcur && gcur.kind === "video" ? "Trim 15s" : "Copy"), bp.hint("y", "Delete"), bp.hint("b", "Back")];
+        }
         if (bp.focusOn === "settings") return [bp.hint("a", "Open"), bp.hint("b", "Back")];
         if (bp.focusOn === "game" && bp.onPlay) return [bp.hint("a", "Play"), bp.hint("r", "Tabs"), bp.hint("b", "Back")];
         var row = bp.rows[bp.rowSel], out = [];
@@ -2318,10 +2905,86 @@ Item {
     // ---------- the game in focus ----------
     Column {
         x: 72 * bp.ui
-        y: 96 * bp.ui
+        y: 84 * bp.ui
         width: bp.width - 520 * bp.ui
-        spacing: 8 * bp.ui
+        spacing: 12 * bp.ui
         opacity: bp.titleShown * bp.room
+        // Console metadata badge strip (source · game mode · size · filter)
+        Row {
+            spacing: 10 * bp.ui
+            visible: bp.game !== null || bp.gameModeOn
+            Rectangle {
+                visible: bp.game !== null
+                height: 30 * bp.ui
+                width: srcLbl.implicitWidth + 22 * bp.ui
+                radius: height / 2
+                color: Qt.rgba(1, 1, 1, 0.14)
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.22)
+                Text {
+                    id: srcLbl
+                    anchors.centerIn: parent
+                    text: bp.game ? bp.launcherName(bp.game).toUpperCase() : ""
+                    color: "white"
+                    font.family: Tok.mono
+                    font.pixelSize: 13 * bp.ui
+                    font.weight: Font.DemiBold
+                }
+            }
+            Rectangle {
+                visible: bp.game !== null && bp.game.size > 0
+                height: 30 * bp.ui
+                width: szLbl.implicitWidth + 20 * bp.ui
+                radius: height / 2
+                color: Qt.rgba(0, 0, 0, 0.34)
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.16)
+                Text {
+                    id: szLbl
+                    anchors.centerIn: parent
+                    text: bp.game ? bp.fmtSize(bp.game.size) : ""
+                    color: Qt.rgba(1, 1, 1, 0.82)
+                    font.family: Tok.mono
+                    font.pixelSize: 13 * bp.ui
+                }
+            }
+            Rectangle {
+                visible: bp.gameModeOn
+                height: 30 * bp.ui
+                width: gmBadgeLbl.implicitWidth + 22 * bp.ui
+                radius: height / 2
+                color: Tok.alpha(Tok.accent, 0.28)
+                border.width: Math.max(1, bp.ui)
+                border.color: Tok.accent
+                Text {
+                    id: gmBadgeLbl
+                    anchors.centerIn: parent
+                    text: "GAME MODE · " + (bp.gameModeTier === "ultra" ? "ULTRA" : "ON")
+                    color: "white"
+                    font.family: Tok.mono
+                    font.pixelSize: 13 * bp.ui
+                    font.weight: Font.DemiBold
+                }
+            }
+            Rectangle {
+                visible: bp.sourceFilter !== ""
+                height: 30 * bp.ui
+                width: fltLbl.implicitWidth + 20 * bp.ui
+                radius: height / 2
+                color: Tok.alpha(bp.accent, 0.25)
+                border.width: Math.max(1, bp.ui)
+                border.color: bp.accent
+                Text {
+                    id: fltLbl
+                    anchors.centerIn: parent
+                    text: bp.filterName.replace(" only", "").toUpperCase()
+                    color: "white"
+                    font.family: Tok.mono
+                    font.pixelSize: 13 * bp.ui
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
         Text {
             width: parent.width
             text: bp.game ? bp.game.name : (bp.games.length ? "" : "No games found")
@@ -2333,19 +2996,10 @@ Item {
         }
         Text {
             text: bp.game ? (bp.game.seconds > 0 ? bp.fmt(bp.game.seconds) + " played" : "Not played yet")
-                + (bp.game.last_played ? ", last played " + bp.fmtAgo(bp.game.last_played).toLowerCase() : "") : ""
+                + (bp.game.last_played ? "  ·  Last played " + bp.fmtAgo(bp.game.last_played).toLowerCase() : "") : ""
             color: Qt.rgba(1, 1, 1, 0.85)
             font.family: Tok.sans
             font.pixelSize: 24 * bp.ui
-        }
-        // The shelf is filtered from All games; without this, games would just seem to be gone.
-        Text {
-            visible: bp.sourceFilter !== ""
-            text: "Showing " + bp.filterName.replace(" only", "") + " games only"
-            color: bp.accent
-            font.family: Tok.sans
-            font.pixelSize: 20 * bp.ui
-            font.weight: Font.DemiBold
         }
     }
 
@@ -2371,7 +3025,9 @@ Item {
                 x: bp.width / 2 - width / 2 + off * (bp.cardW + bp.cardGap) * (dist > 1 ? 0.88 : 0.96)
                 y: bp.cardTop + (chosen ? bp.cardOffset : (1 - bp.neighbours) * 30 * bp.ui)
                 transformOrigin: Item.Bottom
-                layer.enabled: opacity < 1
+                // Never FBO-layer the chosen card: layer.enabled clips negative-margin children
+                // (the -7px focus ring), which previously made the border disappear while sliding.
+                layer.enabled: !cart.chosen && opacity < 1
                 scale: 1 - 0.24 * bp.clamp01(dist)
                 opacity: (1 - 0.12 * bp.clamp01(dist) - 0.3 * bp.clamp01(dist - 1))
                          * (chosen ? 1 : bp.neighbours) * bp.room
@@ -2555,14 +3211,18 @@ Item {
                         anchors.bottomMargin: 8 * bp.ui
                         radius: bp.tileRadius
                         color: rowItem.sel ? "transparent" : bp.pFill
-                        clip: true
 
-                        // How long a hold has left to go.
-                        Rectangle {
+                        // How long a hold has left to go (clipped strictly to the rounded box).
+                        ClippingRectangle {
                             visible: rowItem.held
-                            height: parent.height
-                            width: parent.width * bp.holdP
-                            color: rowItem.modelData.dangerous ? Tok.alpha(bp.crit, 0.55) : Tok.alpha(bp.accent, 0.55)
+                            anchors.fill: parent
+                            radius: bp.tileRadius
+                            color: "transparent"
+                            Rectangle {
+                                height: parent.height
+                                width: parent.width * bp.holdP
+                                color: rowItem.modelData.dangerous ? Tok.alpha(bp.crit, 0.55) : Tok.alpha(bp.accent, 0.55)
+                            }
                         }
                         Sym {
                             visible: !!rowItem.modelData.i
@@ -2844,13 +3504,13 @@ Item {
         }
         Item {
             x: 56 * bp.ui
-            y: 132 * bp.ui
+            y: 120 * bp.ui
             width: 440 * bp.ui
-            height: bp.pages.length * 92 * bp.ui
+            height: bp.pages.length * 76 * bp.ui
             Rectangle {
-                y: bp.menuSel * 92 * bp.ui
+                y: bp.menuSel * 76 * bp.ui
                 width: parent.width
-                height: 84 * bp.ui
+                height: 68 * bp.ui
                 radius: height / 2
                 color: bp.focusOn === "settings" ? "white" : Qt.rgba(1, 1, 1, 0.12)
                 Behavior on y { NumberAnimation { duration: Tok.mFast; easing.type: Easing.OutCubic } }
@@ -2865,26 +3525,52 @@ Item {
                         readonly property bool lit: bp.menuSel === index && bp.focusOn === "settings"
                         readonly property bool sel: bp.menuSel === index
                         width: parent.width
-                        height: 92 * bp.ui
+                        height: 76 * bp.ui
                         Sym {
-                            y: 42 * bp.ui - height / 2
-                            x: 28 * bp.ui
-                            width: 40 * bp.ui
+                            y: 34 * bp.ui - height / 2
+                            x: 26 * bp.ui
+                            width: 38 * bp.ui
                             text: modelData.i
-                            sz: 36
+                            sz: 32
                             color: parent.lit ? bp.pBg : parent.sel ? "white" : bp.ink2
                         }
                         Text {
-                            y: 42 * bp.ui - height / 2
-                            x: 88 * bp.ui
+                            y: 34 * bp.ui - height / 2
+                            x: 82 * bp.ui
                             text: modelData.l
                             color: parent.lit ? bp.pBg : parent.sel ? "white" : bp.ink2
                             font.family: Tok.sans
-                            font.pixelSize: 30 * bp.ui
+                            font.pixelSize: 27 * bp.ui
                             font.weight: parent.sel ? Font.DemiBold : Font.Normal
                         }
                     }
                 }
+            }
+        }
+        // Live controller outline preview on the Controllers settings page
+        Rectangle {
+            x: 56 * bp.ui
+            y: 120 * bp.ui + bp.pages.length * 76 * bp.ui + 12 * bp.ui
+            width: 440 * bp.ui
+            height: Math.max(0, Math.min(180 * bp.ui, bp.dockTop - y - 12 * bp.ui))
+            visible: bp.panelKind === "settings" && bp.pageId === "pads" && height >= 60 * bp.ui
+            radius: 18 * bp.ui
+            color: Qt.rgba(1, 1, 1, 0.05)
+            border.width: Math.max(1, bp.ui)
+            border.color: Qt.rgba(1, 1, 1, 0.12)
+            ControllerOutline {
+                anchors.centerIn: parent
+                width: parent.width - 28 * bp.ui
+                height: parent.height - 20 * bp.ui
+                family: bp.activeOutlineFamily
+                darkSurface: true
+                lightbarColor: bp.padLightbarColor
+                live: bp.pads.length > 0
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bp.enterPadTest()
             }
         }
         RowList {
@@ -2894,6 +3580,433 @@ Item {
             height: bp.dockTop - y - 16 * bp.ui
             visible: bp.panelKind === "settings"
             hasFocus: bp.focusOn === "page"
+        }
+    }
+
+    // ---------- media gallery (screenshots & game recordings) ----------
+    Screen {
+        shown: bp.galleryT
+        Text {
+            x: 72 * bp.ui
+            y: 40 * bp.ui
+            text: "Media Gallery"
+            color: bp.ink
+            font.family: Tok.sans
+            font.pixelSize: 48 * bp.ui
+            font.weight: Font.Bold
+        }
+        Text {
+            x: 72 * bp.ui
+            y: 102 * bp.ui
+            text: bp.galleryItems.length
+                  ? (bp.galleryItems.length + " captures · Screenshots & Recordings")
+                  : "No screenshots or recordings found in ~/Pictures/Screenshots or ~/Videos/Recordings"
+            color: bp.ink2
+            font.family: Tok.sans
+            font.pixelSize: 22 * bp.ui
+        }
+        Grid {
+            x: 72 * bp.ui
+            y: 154 * bp.ui
+            width: parent.width - 144 * bp.ui
+            columns: 4
+            spacing: 22 * bp.ui
+            Repeater {
+                model: bp.galleryItems.slice(0, 12)
+                delegate: Item {
+                    required property var modelData
+                    required property int index
+                    readonly property bool sel: bp.gallerySel === index && !bp.galleryPreview
+                    width: (parent.width - 3 * 22 * bp.ui) / 4
+                    height: width * 0.58
+                    Rectangle {
+                        visible: parent.sel
+                        anchors.fill: parent
+                        anchors.margins: -6 * bp.ui
+                        radius: 18 * bp.ui
+                        color: "transparent"
+                        border.width: 4 * bp.ui
+                        border.color: "white"
+                    }
+                    ClippingRectangle {
+                        anchors.fill: parent
+                        radius: 14 * bp.ui
+                        color: bp.pPanel
+                        Image {
+                            visible: !!(modelData.thumb || (modelData.kind === "image" && modelData.url))
+                            anchors.fill: parent
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                            sourceSize.width: 480
+                            source: modelData.thumb || (modelData.kind === "image" ? modelData.url : "")
+                        }
+                        Rectangle {
+                            visible: modelData.kind === "video"
+                            anchors.centerIn: parent
+                            width: 56 * bp.ui
+                            height: 56 * bp.ui
+                            radius: width / 2
+                            color: Qt.rgba(0, 0, 0, 0.58)
+                            border.width: Math.max(1, bp.ui)
+                            border.color: Qt.rgba(1, 1, 1, 0.28)
+                            Sym {
+                                anchors.centerIn: parent
+                                text: "play_arrow"
+                                sz: 34
+                                color: "white"
+                            }
+                        }
+                        Rectangle {
+                            visible: modelData.kind === "video"
+                            anchors { top: parent.top; right: parent.right; margins: 10 * bp.ui }
+                            height: 24 * bp.ui
+                            width: vidTag.implicitWidth + 14 * bp.ui
+                            radius: height / 2
+                            color: Qt.rgba(0, 0, 0, 0.68)
+                            Text {
+                                id: vidTag
+                                anchors.centerIn: parent
+                                text: (modelData.ext || "MP4").toUpperCase()
+                                color: "white"
+                                font.family: Tok.mono
+                                font.pixelSize: 12 * bp.ui
+                                font.weight: Font.Bold
+                            }
+                        }
+                        Rectangle {
+                            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                            height: 34 * bp.ui
+                            color: Qt.rgba(0, 0, 0, 0.68)
+                            Text {
+                                anchors { verticalCenter: parent.verticalCenter; left: parent.left; right: parent.right; margins: 10 * bp.ui }
+                                text: modelData.name
+                                color: "white"
+                                elide: Text.ElideRight
+                                font.family: Tok.sans
+                                font.pixelSize: 15 * bp.ui
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { bp.gallerySel = index; bp.openGalleryItem(modelData); }
+                        }
+                    }
+                }
+            }
+        }
+        // Native full-screen lightbox preview (images AND native QtMultimedia video playback)
+        Rectangle {
+            visible: bp.galleryPreview !== null
+            anchors.fill: parent
+            color: Qt.rgba(0, 0, 0, 0.94)
+            Image {
+                visible: bp.galleryPreview !== null && bp.galleryPreview.kind === "image"
+                anchors { fill: parent; margins: 56 * bp.ui }
+                fillMode: Image.PreserveAspectFit
+                source: (bp.galleryPreview && bp.galleryPreview.kind === "image") ? bp.galleryPreview.url : ""
+            }
+            MediaPlayer {
+                id: galleryPlayer
+                audioOutput: AudioOutput { id: galleryAudio; volume: 1.0 }
+                videoOutput: galleryVideoOut
+            }
+            VideoOutput {
+                id: galleryVideoOut
+                visible: bp.galleryPreview !== null && bp.galleryPreview.kind === "video"
+                anchors { fill: parent; topMargin: 36 * bp.ui; bottomMargin: 128 * bp.ui; leftMargin: 48 * bp.ui; rightMargin: 48 * bp.ui }
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+            // Video transport bar
+            Rectangle {
+                visible: bp.galleryPreview !== null && bp.galleryPreview.kind === "video"
+                anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 28 * bp.ui }
+                width: Math.min(parent.width - 144 * bp.ui, 1180 * bp.ui)
+                height: 76 * bp.ui
+                radius: 20 * bp.ui
+                color: Qt.rgba(0.08, 0.09, 0.12, 0.90)
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.14)
+                Row {
+                    anchors { fill: parent; leftMargin: 24 * bp.ui; rightMargin: 24 * bp.ui }
+                    spacing: 18 * bp.ui
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 44 * bp.ui; height: 44 * bp.ui; radius: width / 2
+                        color: "white"
+                        Sym {
+                            anchors.centerIn: parent
+                            text: galleryPlayer.playbackState === MediaPlayer.PlayingState ? "pause" : "play_arrow"
+                            sz: 28
+                            color: bp.pBg
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: galleryPlayer.playbackState === MediaPlayer.PlayingState ? galleryPlayer.pause() : galleryPlayer.play()
+                        }
+                    }
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 210 * bp.ui
+                        spacing: 8 * bp.ui
+                        Text {
+                            width: parent.width
+                            text: bp.galleryPreview ? bp.galleryPreview.name : ""
+                            color: "white"
+                            elide: Text.ElideRight
+                            font.family: Tok.sans
+                            font.pixelSize: 18 * bp.ui
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: 8 * bp.ui
+                            radius: height / 2
+                            color: Qt.rgba(1, 1, 1, 0.16)
+                            Rectangle {
+                                width: galleryPlayer.duration > 0 ? parent.width * bp.clamp01(galleryPlayer.position / galleryPlayer.duration) : 0
+                                height: parent.height
+                                radius: parent.radius
+                                color: bp.accent
+                            }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: bp.fmtMs(galleryPlayer.position) + " / " + bp.fmtMs(galleryPlayer.duration)
+                        color: bp.ink2
+                        font.family: Tok.mono
+                        font.pixelSize: 16 * bp.ui
+                    }
+                }
+            }
+            Text {
+                visible: bp.galleryPreview !== null && bp.galleryPreview.kind === "image"
+                anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 24 * bp.ui }
+                text: bp.galleryPreview ? (bp.galleryPreview.name + "  ·  Left/Right to browse  ·  B to close") : ""
+                color: Qt.rgba(1, 1, 1, 0.78)
+                font.family: Tok.sans
+                font.pixelSize: 18 * bp.ui
+            }
+        }
+    }
+
+    // ---------- native full-screen controller tester ----------
+    Screen {
+        shown: bp.padTestT
+        Column {
+            x: 72 * bp.ui
+            y: 40 * bp.ui
+            spacing: 6 * bp.ui
+            Text {
+                text: "Controller Tester"
+                color: bp.ink
+                font.family: Tok.sans
+                font.pixelSize: 48 * bp.ui
+                font.weight: Font.Bold
+            }
+            Text {
+                readonly property var activePad: bp.pads.length ? bp.pads[0] : null
+                text: activePad
+                      ? (activePad.name + (bp.padDetail(activePad) ? ("  ·  " + bp.padDetail(activePad)) : "") + (activePad.busy ? "  ·  Held by Steam (close Steam for live input)" : ""))
+                      : "Connect a controller to test buttons, sticks, triggers and paddles"
+                color: activePad && activePad.busy ? bp.warn : bp.ink2
+                font.family: Tok.sans
+                font.pixelSize: 22 * bp.ui
+            }
+        }
+        // Active / last button readout pill
+        Rectangle {
+            anchors.right: parent.right
+            anchors.rightMargin: 72 * bp.ui
+            y: 112 * bp.ui
+            height: 46 * bp.ui
+            width: Math.max(220 * bp.ui, lastBtnTxt.implicitWidth + 36 * bp.ui)
+            radius: height / 2
+            color: bp.padTestState.buttonList.length > 0 ? Tok.alpha(bp.accent, 0.24) : bp.pFill
+            border.width: Math.max(1, bp.ui)
+            border.color: bp.padTestState.buttonList.length > 0 ? bp.accent : Qt.rgba(1, 1, 1, 0.14)
+            Text {
+                id: lastBtnTxt
+                anchors.centerIn: parent
+                text: bp.padTestState.buttonList.length > 0
+                      ? ("ACTIVE: " + bp.padTestState.buttonList.join(" + ").toUpperCase())
+                      : (bp.padTestLast ? ("LAST: " + bp.padTestLast) : "PRESS ANY BUTTON")
+                color: bp.padTestState.buttonList.length > 0 ? "white" : bp.ink2
+                font.family: Tok.mono
+                font.pixelSize: 17 * bp.ui
+                font.weight: Font.DemiBold
+            }
+        }
+        // Main blueprint outline stage
+        Rectangle {
+            id: testStage
+            x: 72 * bp.ui
+            y: 174 * bp.ui
+            width: parent.width - 144 * bp.ui
+            height: bp.dockTop - y - 168 * bp.ui
+            radius: 26 * bp.ui
+            color: bp.pPanel
+            border.width: Math.max(1, bp.ui)
+            border.color: Qt.rgba(1, 1, 1, 0.10)
+            ControllerOutline {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 80 * bp.ui, parent.height * 1.65)
+                height: Math.min(parent.height - 48 * bp.ui, width / 1.55)
+                family: bp.activeOutlineFamily
+                darkSurface: true
+                axes: bp.padTestState.axes
+                buttons: bp.padTestState.buttons
+                lightbarColor: bp.padLightbarColor
+                live: bp.pads.length > 0 && !(bp.pads[0].busy)
+            }
+        }
+        // Bottom live telemetry strip: L stick, R stick, Triggers, Hold-B exit progress
+        Row {
+            x: 72 * bp.ui
+            y: testStage.y + testStage.height + 18 * bp.ui
+            width: parent.width - 144 * bp.ui
+            height: 128 * bp.ui
+            spacing: 20 * bp.ui
+
+            // Left stick card
+            Rectangle {
+                width: (parent.width - 60 * bp.ui) * 0.27
+                height: parent.height
+                radius: 18 * bp.ui
+                color: bp.pPanel
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.10)
+                Column {
+                    anchors { fill: parent; margins: 18 * bp.ui }
+                    spacing: 6 * bp.ui
+                    Text { text: "LEFT STICK"; color: bp.ink3; font.family: Tok.mono; font.pixelSize: 14 * bp.ui; font.weight: Font.Bold }
+                    Text {
+                        text: "X " + (bp.padTestState.axes.lx || 0).toFixed(2) + "   Y " + (bp.padTestState.axes.ly || 0).toFixed(2)
+                        color: bp.ink
+                        font.family: Tok.mono
+                        font.pixelSize: 23 * bp.ui
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        readonly property real pct: Math.round(bp.padTestLDrift * 100)
+                        text: "Idle drift: " + pct + "%" + (pct > 12 ? " (high)" : " (ok)")
+                        color: pct > 12 ? bp.warn : bp.ink2
+                        font.family: Tok.sans
+                        font.pixelSize: 16 * bp.ui
+                    }
+                }
+            }
+            // Right stick card
+            Rectangle {
+                width: (parent.width - 60 * bp.ui) * 0.27
+                height: parent.height
+                radius: 18 * bp.ui
+                color: bp.pPanel
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.10)
+                Column {
+                    anchors { fill: parent; margins: 18 * bp.ui }
+                    spacing: 6 * bp.ui
+                    Text { text: "RIGHT STICK"; color: bp.ink3; font.family: Tok.mono; font.pixelSize: 14 * bp.ui; font.weight: Font.Bold }
+                    Text {
+                        text: "X " + (bp.padTestState.axes.rx || 0).toFixed(2) + "   Y " + (bp.padTestState.axes.ry || 0).toFixed(2)
+                        color: bp.ink
+                        font.family: Tok.mono
+                        font.pixelSize: 23 * bp.ui
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        readonly property real pct: Math.round(bp.padTestRDrift * 100)
+                        text: "Idle drift: " + pct + "%" + (pct > 12 ? " (high)" : " (ok)")
+                        color: pct > 12 ? bp.warn : bp.ink2
+                        font.family: Tok.sans
+                        font.pixelSize: 16 * bp.ui
+                    }
+                }
+            }
+            // Triggers card
+            Rectangle {
+                width: (parent.width - 60 * bp.ui) * 0.24
+                height: parent.height
+                radius: 18 * bp.ui
+                color: bp.pPanel
+                border.width: Math.max(1, bp.ui)
+                border.color: Qt.rgba(1, 1, 1, 0.10)
+                Column {
+                    anchors { fill: parent; margins: 18 * bp.ui }
+                    spacing: 10 * bp.ui
+                    Text { text: "TRIGGERS"; color: bp.ink3; font.family: Tok.mono; font.pixelSize: 14 * bp.ui; font.weight: Font.Bold }
+                    Row {
+                        width: parent.width
+                        spacing: 10 * bp.ui
+                        Text { text: "L"; width: 16 * bp.ui; color: bp.ink2; font.family: Tok.mono; font.pixelSize: 16 * bp.ui; font.weight: Font.DemiBold }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 76 * bp.ui; height: 10 * bp.ui; radius: height / 2; color: Qt.rgba(1, 1, 1, 0.14)
+                            Rectangle { width: parent.width * bp.clamp01(bp.padTestState.axes.lt || 0); height: parent.height; radius: parent.radius; color: bp.accent }
+                        }
+                        Text { text: Math.round((bp.padTestState.axes.lt || 0) * 100) + "%"; width: 42 * bp.ui; horizontalAlignment: Text.AlignRight; color: bp.ink; font.family: Tok.mono; font.pixelSize: 15 * bp.ui }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 10 * bp.ui
+                        Text { text: "R"; width: 16 * bp.ui; color: bp.ink2; font.family: Tok.mono; font.pixelSize: 16 * bp.ui; font.weight: Font.DemiBold }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 76 * bp.ui; height: 10 * bp.ui; radius: height / 2; color: Qt.rgba(1, 1, 1, 0.14)
+                            Rectangle { width: parent.width * bp.clamp01(bp.padTestState.axes.rt || 0); height: parent.height; radius: parent.radius; color: bp.accent }
+                        }
+                        Text { text: Math.round((bp.padTestState.axes.rt || 0) * 100) + "%"; width: 42 * bp.ui; horizontalAlignment: Text.AlignRight; color: bp.ink; font.family: Tok.mono; font.pixelSize: 15 * bp.ui }
+                    }
+                }
+            }
+            // Hold B to exit card (clickable for mouse too)
+            Rectangle {
+                width: (parent.width - 60 * bp.ui) * 0.22
+                height: parent.height
+                radius: 18 * bp.ui
+                color: bp.padExitDown ? Tok.alpha(bp.accent, 0.20) : bp.pPanel
+                border.width: Math.max(1, bp.ui)
+                border.color: bp.padExitDown ? bp.accent : Qt.rgba(1, 1, 1, 0.12)
+                Column {
+                    anchors { fill: parent; margins: 18 * bp.ui }
+                    spacing: 10 * bp.ui
+                    Text {
+                        text: bp.usingPad ? "HOLD B TO EXIT" : "PRESS ESC TO EXIT"
+                        color: bp.ink
+                        font.family: Tok.mono
+                        font.pixelSize: 15 * bp.ui
+                        font.weight: Font.Bold
+                    }
+                    Text {
+                        text: "All other buttons stay live for testing"
+                        color: bp.ink2
+                        font.family: Tok.sans
+                        font.pixelSize: 15 * bp.ui
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                    Rectangle {
+                        width: parent.width
+                        height: 8 * bp.ui
+                        radius: height / 2
+                        color: Qt.rgba(1, 1, 1, 0.14)
+                        Rectangle {
+                            width: parent.width * bp.clamp01(bp.padExitHold)
+                            height: parent.height
+                            radius: parent.radius
+                            color: bp.accent
+                        }
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bp.exitPadTest()
+                }
+            }
         }
     }
 
@@ -3055,13 +4168,50 @@ Item {
         }
     }
 
-    // ---------- the top right: time and what is connected, over everything ----------
+    // ---------- the top right: live REC badge, time and what is connected, over everything ----------
     Row {
         anchors.right: parent.right
         anchors.rightMargin: 56 * bp.ui
         y: 34 * bp.ui
         spacing: 26 * bp.ui
         opacity: bp.room
+        // Live recording badge (visible over every BPM screen while wf-recorder is running)
+        Rectangle {
+            visible: bp.recordingActive
+            anchors.verticalCenter: parent.verticalCenter
+            height: 40 * bp.ui
+            width: recBadgeRow.implicitWidth + 28 * bp.ui
+            radius: height / 2
+            color: Qt.rgba(0.92, 0.16, 0.22, 0.92)
+            border.width: Math.max(1, bp.ui)
+            border.color: Qt.rgba(1, 1, 1, 0.28)
+            Row {
+                id: recBadgeRow
+                anchors.centerIn: parent
+                spacing: 9 * bp.ui
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 11 * bp.ui
+                    height: 11 * bp.ui
+                    radius: width / 2
+                    color: "white"
+                    SequentialAnimation on opacity {
+                        running: bp.recordingActive && !Tok.reducedMotion
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.25; duration: 650; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 1.0; duration: 650; easing.type: Easing.InOutQuad }
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "REC  " + (bp.recordingTime || "00:00")
+                    color: "white"
+                    font.family: Tok.mono
+                    font.pixelSize: 18 * bp.ui
+                    font.weight: Font.Bold
+                }
+            }
+        }
         Row {
             visible: bp.pads.length > 0
             anchors.verticalCenter: parent.verticalCenter
@@ -3113,6 +4263,29 @@ Item {
             color: "white"
             font.family: Tok.sans
             font.pixelSize: 32 * bp.ui
+            font.weight: Font.DemiBold
+        }
+    }
+
+    // ---------- top-center console toast (so screenshot / recording notices show over BPM Overlay) ----------
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 34 * bp.ui
+        visible: bp.notice !== "" && bp.noticeLeft > 0
+        opacity: bp.noticeLeft > 300 ? 1 : bp.clamp01(bp.noticeLeft / 300)
+        height: 46 * bp.ui
+        width: toastLbl.implicitWidth + 44 * bp.ui
+        radius: height / 2
+        color: Qt.rgba(0.08, 0.10, 0.14, 0.92)
+        border.width: Math.max(1, bp.ui)
+        border.color: Tok.alpha(bp.accent, 0.65)
+        Text {
+            id: toastLbl
+            anchors.centerIn: parent
+            text: bp.notice
+            color: "white"
+            font.family: Tok.sans
+            font.pixelSize: 20 * bp.ui
             font.weight: Font.DemiBold
         }
     }

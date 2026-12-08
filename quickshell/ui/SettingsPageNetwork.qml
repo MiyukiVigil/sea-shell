@@ -63,41 +63,51 @@ ColumnLayout {
 
     MacDivider {}
 
-    ColumnLayout {
-        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 4
-        Repeater {
-            model: root.wifiList
-            delegate: Rectangle {
-                id: wrow
-                required property var modelData
-                readonly property bool asking: root.wifiPwFor === modelData.ssid
-                readonly property bool joining: root.wifiConnectingTo === modelData.ssid
-                readonly property bool eap: !!modelData.enterprise
-                onAskingChanged: if (asking) (eap ? idIn : pwIn).forceActiveFocus()
-                function join() {
-                    if (eap) root.wifiJoinPw(modelData.ssid, pwIn.text, idIn.text)
-                    else root.wifiJoinPw(modelData.ssid, pwIn.text)
-                    pwIn.text = ""
-                }
-                Layout.fillWidth: true; implicitHeight: asking ? (eap ? 114 : 80) : 38; radius: 8
-                Behavior on implicitHeight { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-                color: modelData.active || joining ? Tok.accentWash : (wma.containsMouse || asking ? root.rowHover : "transparent")
-                border.width: asking || joining || modelData.active ? 1 : 0; border.color: Tok.alpha(Tok.accent, 0.45)
-                clip: true
-                ColumnLayout {
-                    anchors { fill: parent; leftMargin: 10; rightMargin: 10; topMargin: 4; bottomMargin: 6 }
-                    spacing: 2
-                    Item {
-                        Layout.fillWidth: true; implicitHeight: 30
-                        MouseArea {
-                            id: wma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (wrow.joining) return;
-                                if (modelData.active) { root.wifiDisconnect(modelData.ssid); return }
-                                if (wrow.asking) { root.wifiPwFor = ""; return }
-                                root.wifiConnect(modelData.ssid, modelData.secure)
+    Item {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14
+        implicitHeight: wifiSetCol.implicitHeight
+        GlideHighlight { id: wifiSetGlide; fill: root.rowHover; rad: 8; z: 0 }
+        ColumnLayout {
+            id: wifiSetCol
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            spacing: 4
+            z: 1
+            Repeater {
+                model: root.wifiList
+                delegate: Rectangle {
+                    id: wrow
+                    required property var modelData
+                    readonly property bool asking: root.wifiPwFor === modelData.ssid
+                    readonly property bool joining: root.wifiConnectingTo === modelData.ssid
+                    readonly property bool eap: !!modelData.enterprise
+                    onAskingChanged: if (asking) (eap ? idIn : pwIn).forceActiveFocus()
+                    function join() {
+                        if (eap) root.wifiJoinPw(modelData.ssid, pwIn.text, idIn.text)
+                        else root.wifiJoinPw(modelData.ssid, pwIn.text)
+                        pwIn.text = ""
+                    }
+                    Layout.fillWidth: true; implicitHeight: asking ? (eap ? 114 : 80) : 38; radius: 8
+                    Behavior on implicitHeight { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                    color: modelData.active || joining ? Tok.accentWash : (asking ? root.rowHover : "transparent")
+                    border.width: asking || joining || modelData.active ? 1 : 0; border.color: Tok.alpha(Tok.accent, 0.45)
+                    clip: true
+                    ColumnLayout {
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 10; topMargin: 4; bottomMargin: 6 }
+                        spacing: 2
+                        Item {
+                            Layout.fillWidth: true; implicitHeight: 30
+                            MouseArea {
+                                id: wma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onEntered: if (!modelData.active && !wrow.joining && !wrow.asking) wifiSetGlide.track(wrow)
+                                onExited: wifiSetGlide.leave(wrow)
+                                onClicked: {
+                                    wifiSetGlide.reset();
+                                    if (wrow.joining) return;
+                                    if (modelData.active) { root.wifiDisconnect(modelData.ssid); return }
+                                    if (wrow.asking) { root.wifiPwFor = ""; return }
+                                    root.wifiConnect(modelData.ssid, modelData.secure)
+                                }
                             }
-                        }
                         RowLayout {
                             anchors.fill: parent; spacing: 9
                             readonly property bool saved: root.savedCons.indexOf(modelData.ssid) >= 0
@@ -231,6 +241,7 @@ ColumnLayout {
             Layout.fillWidth: true; wrapMode: Text.Wrap; text: root.wifiMsg
             color: root.wifiMsg.indexOf("✓") >= 0 ? "#34C759" : root.wifiMsg.indexOf("Wrong") >= 0 ? Tok.crit : Tok.ink2
             font.pixelSize: 11; font.family: Tok.sans
+        }
         }
     }
 

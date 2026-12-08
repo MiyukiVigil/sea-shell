@@ -55,7 +55,7 @@ Rectangle {
         font.family: "Material Symbols Rounded"
         font.pixelSize: badge.iconSize
         font.variableAxes: ({
-            "FILL": 1,
+            "FILL": 0,
             "wght": 500,
             "GRAD": 0,
             "opsz": Math.max(20, Math.min(48, badge.iconSize))

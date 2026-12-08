@@ -70,6 +70,9 @@ if [ "$QUICK" = 0 ] && [ -d "$ROOT/tests" ]; then
         "$ROOT/tests/test_install_migration.py" \
         "$ROOT/tests/test_uninstall_restore.py" \
         "$ROOT/tests/test_settings_navigation.py" \
+        "$ROOT/tests/test_settings_sections.py" \
+        "$ROOT/tests/test_launcher_settings.py" \
+        "$ROOT/tests/test_v9_features.py" \
         "$ROOT/tests/test_update_flow.py"; then
         fail=1
     fi

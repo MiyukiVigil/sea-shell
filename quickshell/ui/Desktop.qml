@@ -145,11 +145,15 @@ PanelWindow {
         function apply() {
             try {
                 var t = text();
-                if (!t || !t.trim()) { root.items = []; return }
+                if (!t || !t.trim()) { root.items = []; root.objectAware = true; return }
                 var j = JSON.parse(t);
                 root.items = (j && j.items) ? j.items : [];
+                // Absent means on: that is the feature, and older desktop.json files never
+                // had the key. Only an explicit false turns it off.
+                root.objectAware = !j || j.objectAware !== false;
             } catch (e) {
                 root.items = [];
+                root.objectAware = true;
             }
         }
         onFileChanged: reload()
@@ -180,11 +184,15 @@ PanelWindow {
     }
 
     // ---------- the quiet map ----------
+    // objectAware is the live half of "keep widgets off the subject": drag nudge, keep-clear
+    // veil, busy hints, adaptive grounds. Wallpaper-change resettling is autoArrange in
+    // desktop.json (and also refuses to run when awareness is off).
+    property bool objectAware: true
     property var quiet: ({})
     readonly property var qmap: (root.quiet && root.quiet.map) ? root.quiet.map : []
     readonly property int qw: (root.quiet && root.quiet.gw) ? root.quiet.gw : 96
     readonly property int qh: (root.quiet && root.quiet.gh) ? root.quiet.gh : 54
-    readonly property bool haveQuiet: root.qmap.length === root.qw * root.qh
+    readonly property bool haveQuiet: root.objectAware && root.qmap.length === root.qw * root.qh
 
     FileView {
         id: quietFile
@@ -209,7 +217,7 @@ PanelWindow {
 
     // How much is going on under a rectangle given in FRACTIONS of the screen. 0 is empty.
     function busyAt(fx, fy, fw, fh) {
-        if (!root.haveQuiet) return 0;
+        if (!root.objectAware || !root.haveQuiet) return 0;
         var x0 = Math.max(0, Math.floor(fx * root.qw));
         var y0 = Math.max(0, Math.floor(fy * root.qh));
         var x1 = Math.min(root.qw, Math.ceil((fx + fw) * root.qw));
@@ -239,7 +247,7 @@ PanelWindow {
     // The nudge. Search outward a couple of cells for somewhere calmer; if nowhere within
     // reach is better, leave the drop exactly where it was put.
     function settle(fx, fy, fw, fh) {
-        if (!root.haveQuiet) return Qt.point(fx, fy);
+        if (!root.objectAware || !root.haveQuiet) return Qt.point(fx, fy);
         var here = root.busyAt(fx, fy, fw, fh);
         if (here <= root.busyLimit) return Qt.point(fx, fy);
         var stepX = 1 / root.qw, stepY = 1 / root.qh;
@@ -348,6 +356,7 @@ PanelWindow {
                 uiFont: root.uiFont
                 spec: entry
                 editing: root.editing
+                seen: root.seen
                 readings: root.readings
                 player: root.player
                 viz: root.viz

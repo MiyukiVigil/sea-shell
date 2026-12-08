@@ -109,10 +109,8 @@ ColumnLayout {
             width: sec.host ? sec.host.width : 0
             height: Math.max(0, cardBottom - cardTop)
             visible: height > 18 && lastBottom > firstTop
-            radius: 11
+            radius: Tok.rPod
             color: root.cardFill
-            border.width: 1
-            border.color: root.cardBorder
         }
     }
 }

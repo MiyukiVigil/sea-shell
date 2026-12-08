@@ -237,9 +237,10 @@ ColumnLayout {
         Flow { Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 7
             Repeater { model: root.fontPresets
                 delegate: Rectangle { required property var modelData; readonly property bool sel: root.apFont===modelData
-                    implicitWidth: ft.implicitWidth+22; implicitHeight: 32; radius: Tok.r
-                    color: sel?theme.iris:(fmm.containsMouse?theme.a(theme.iris,0.16):theme.a(theme.line,0.4)); border.width: 1; border.color: sel?theme.iris:theme.a(theme.iris,0.16)
-                    Text { id: ft; anchors.centerIn: parent; text: modelData; color: sel?theme.bg:theme.text; font.pixelSize: 12; font.family: Tok.resolveFont(modelData); font.bold: sel }
+                    implicitWidth: ft.implicitWidth+24; implicitHeight: 32; radius: 16
+                    color: sel ? Tok.primaryContainer : (fmm.containsMouse ? Tok.podFill : Tok.wellFill)
+                    Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                    Text { id: ft; anchors.centerIn: parent; text: modelData; color: sel ? Tok.containerInk : Tok.ink; font.pixelSize: 12; font.family: Tok.resolveFont(modelData); font.weight: sel ? Font.DemiBold : Font.Medium }
                     MouseArea { id: fmm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.apFont=modelData; root.saveAppearance() } } } } }
         FontPicker {
             Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14
@@ -549,6 +550,21 @@ ColumnLayout {
                 if (root.shown && wpTab.visible && !root.wpIndex.length)
                     root.rescanWallpapers();
             }
+        }
+
+        Section { title: "Desktop widgets"; icon: "widgets" }
+        ToggleCard {
+            icon: "visibility"
+            title: "Object awareness"
+            desc: "Keeps widgets off busy parts of the wallpaper while arranging, and softens grounds over subjects."
+            on: root.dtAware
+            onToggled: root.dtRun(["--aware", root.dtAware ? "off" : "on"])
+        }
+        Text {
+            text: "Also under Control Center → Wallpaper, and as a chip while arranging widgets."
+            color: theme.faint; font.pixelSize: 11; font.family: Tok.sans
+            wrapMode: Text.WordWrap
+            Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.fillWidth: true
         }
 
         Section { title: "Wallpaper folder"; icon: "folder_open" }

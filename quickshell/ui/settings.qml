@@ -181,23 +181,28 @@ Scope {
         32: { l: "Language & Region",    i: "language",              c: "#8E8E93", parent: 8 },
         33: { l: "Backup & Restore",     i: "archive",               c: "#34C759", parent: 8 },
         34: { l: "Health Check",         i: "stethoscope",           c: "#30B0C7", parent: 8 },
-        35: { l: "Window Effects",       i: "view_quilt",            c: "#0A84FF", parent: 16 }
+        35: { l: "Window Effects",       i: "view_quilt",            c: "#0A84FF", parent: 16 },
+        36: { l: "Totem",                i: "password",              c: "#AF52DE" },
+        37: { l: "Controllers",          i: "gamepad",               c: "#5856D6" },
+        38: { l: "Currents",             i: "waves",                 c: "#0097A7" },
+        39: { l: "Extensions",           i: "extension",             c: "#34C759" }
     })
     function tabLabel(t)  { var m = root.tabMeta[t]; return m ? m.l : "" }
     function tabIcon(t)   { var m = root.tabMeta[t]; return m ? m.i : "tune" }
     function tabColor(t)  { var m = root.tabMeta[t]; return (m && m.c) ? m.c : Tok.accent }
     function tabParent(t) { var m = root.tabMeta[t]; return (m && m.parent !== undefined) ? m.parent : -1 }
     readonly property int activeSidebarTab: root.tabParent(root.tab) >= 0 ? root.tabParent(root.tab) : root.tab
+    property int hoverSidebarIdx: -1
 
-    // ---- macOS System Settings surface tokens (derived from sea-shell's live palette) ----
-    readonly property color windowCanvas: Tok.light ? Qt.hsla(Tok._h, 0.06 * Tok._sm, 0.955, 1) : Tok.bg
-    readonly property color sidebarFill:  Tok.light ? Qt.hsla(Tok._h, 0.08 * Tok._sm, 0.922, 1) : Tok.sunken
-    readonly property color cardFill:     Tok.light ? "#ffffff" : Qt.rgba(Tok.ink.r, Tok.ink.g, Tok.ink.b, 0.055)
-    readonly property color cardBorder:   Qt.rgba(Tok.ink.r, Tok.ink.g, Tok.ink.b, Tok.light ? 0.085 : 0.095)
-    readonly property color hairline:     Qt.rgba(Tok.ink.r, Tok.ink.g, Tok.ink.b, Tok.light ? 0.075 : 0.085)
+    // ---- Tok v2 Settings surface tokens ----
+    readonly property color windowCanvas: Tok.bg
+    readonly property color sidebarFill:  Tok.surfLow
+    readonly property color cardFill:     Tok.light ? Tok.surface : Tok.wellFill
+    readonly property color cardBorder:   Tok.hairline
+    readonly property color hairline:     Tok.hairline
     readonly property color groupFill:    root.cardFill
-    readonly property color groupRule:    root.cardBorder
-    readonly property color rowHover:     Qt.rgba(Tok.ink.r, Tok.ink.g, Tok.ink.b, Tok.light ? 0.045 : 0.065)
+    readonly property color groupRule:    Tok.hairline
+    readonly property color rowHover:     Tok.podFill
     function tileColor(turn) {
         var h = ((Tok._h + turn) % 1 + 1) % 1;
         return Qt.hsla(h, Tok._achromatic ? 0 : 0.46, Tok.light ? 0.55 : 0.5, 1);
@@ -543,6 +548,7 @@ Scope {
         if (t === 1) { root.reloadMonitors(); root.reloadDisplayProfiles(); panelGet.running = true }
         if (t === 2) { root.rescanWifi(); root.refreshNetExtra() }
         if (t === 14) root.reloadKde()
+        if (t === 36) root.reloadTotem()
         if (t === 7) { kbProc.running = true; root.refreshCompositor() }
         if (t === 17) { wrRead.running = true; wrClsProc.running = true }
         if (t === 15) gsRead.running = true
@@ -649,6 +655,7 @@ Scope {
     property var dtItems: []
     property bool dtEditing: false
     property string dtAuto: "rescue"
+    property bool dtAware: true
     property string dtQuery: ""
     function dtRun(args) { Quickshell.execDetached(["python3", root.dtScript].concat(args)) }
     function dtIpc(fn) { Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "desktop", fn]) }
@@ -667,7 +674,8 @@ Scope {
                 root.dtItems = (j && j.items) ? j.items : [];
                 var a = (j && j.autoArrange !== undefined) ? j.autoArrange : "rescue";
                 root.dtAuto = (a === true) ? "rescue" : (a === false) ? "off" : ("" + a);
-            } catch (e) { root.dtItems = [] }
+                root.dtAware = !j || j.objectAware !== false;
+            } catch (e) { root.dtItems = []; root.dtAware = true }
         }
         onFileChanged: reload()
         onLoaded: apply()
@@ -798,7 +806,7 @@ Scope {
 
 
     // ---------- system overview (System tab) ----------
-    property var sysInfo: ({ gpus: [] })
+    property var sysInfo: ({ gpus: [], kernels: [] })
 
     // brand glyphs from "Symbols Nerd Font" (Font Logos range) — recolour like any icon
     readonly property string nfKernel:  "\uf31a"   // Tux
@@ -826,10 +834,47 @@ Scope {
     Process { id: sysProc; running: true
         command: ["bash", root.repo + "/sea-sysinfo.sh"]
         stdout: StdioCollector { id: sysOut; onStreamFinished: {
-            var o = { gpus: [] };
-            sysOut.text.split("\n").forEach(l => { var i = l.indexOf("="); if (i < 1) return;
+            var o = { gpus: [], kernels: [], nvmes: [], bootBlame: [] };
+            sysOut.text.split("\n").forEach(l => {
+                var i = l.indexOf("=");
+                if (i < 1) return;
                 var k = l.slice(0, i), v = l.slice(i + 1);
-                if (k === "gpu") o.gpus.push(v); else o[k] = v });
+                if (k === "gpu") {
+                    o.gpus.push(v);
+                } else if (k === "kernel_item") {
+                    var p = v.split("|");
+                    if (p.length >= 4) {
+                        o.kernels.push({
+                            release: p[0],
+                            pkgbase: p[1],
+                            active: p[2] === "1",
+                            eac: p[3] === "1"
+                        });
+                    }
+                } else if (k === "nvme_item") {
+                    var np = v.split("|");
+                    if (np.length >= 2) {
+                        o.nvmes.push({
+                            name: np[0],
+                            model: np[1],
+                            fw: np[2] || "",
+                            temp: np[3] || ""
+                        });
+                    }
+                } else if (k === "boot_blame") {
+                    var bp = v.split("|");
+                    if (bp.length >= 2) {
+                        o.bootBlame.push({ unit: bp[0], time: bp[1] });
+                    }
+                } else {
+                    o[k] = v;
+                }
+            });
+            o.kernels.sort(function(a, b) {
+                if (a.active !== b.active) return a.active ? -1 : 1;
+                if (a.eac !== b.eac) return a.eac ? -1 : 1;
+                return a.release.localeCompare(b.release);
+            });
             root.sysInfo = o;
         } } }
 
@@ -1184,8 +1229,8 @@ Scope {
         readonly property color _acc: root.apAccent
         readonly property real  _ah:  _acc.hslHue >= 0 ? _acc.hslHue : 0.55
         readonly property color bg:    Tok.bg
-        readonly property color panel: Tok.surface
-        readonly property color line:  Tok.ruleHard
+        readonly property color panel: Tok.wellFill
+        readonly property color line:  Tok.hairline
         readonly property color text:  Tok.ink
         readonly property color sub:   Tok.ink2
         readonly property color faint: Tok.ink3
@@ -1419,6 +1464,96 @@ Scope {
         repeat: true
         onTriggered: root.reloadKde()
     }
+
+    // ---------- Totem 2FA ----------
+    property var totemInfo: ({ ok: false, paired: false, missing: false, relay: "", phones: [], accounts: 0, settings: "", error: "" })
+    property var totemPhones: []
+    property string totemRelayDraft: ""
+    property string totemMsg: ""
+    property bool totemMsgBad: false
+    readonly property string totemStatusLine: {
+        if (root.totemInfo.missing)
+            return "Build the CLI: cargo build -p totem-cli --release";
+        if (root.totemInfo.error)
+            return root.totemInfo.error;
+        var bits = [];
+        if (root.totemInfo.paired && root.totemPhones.length)
+            bits.push(root.totemPhones.map(function (p) { return p.name || "phone" }).join(", "));
+        else
+            bits.push("no phone");
+        if (root.totemInfo.relay)
+            bits.push(root.totemInfo.relay.replace(/^wss?:\/\//, "").split("/")[0]);
+        if (root.totemInfo.accounts > 0)
+            bits.push(root.totemInfo.accounts + " cached account" + (root.totemInfo.accounts === 1 ? "" : "s"));
+        return bits.join(" · ");
+    }
+    Process {
+        id: totemProc; running: false
+        command: ["bash", root.repo + "/sea-totem.sh", "config"]
+        stdout: StdioCollector { id: totemOut; onStreamFinished: {
+            try {
+                var j = JSON.parse(totemOut.text.trim() || "{}");
+                root.totemInfo = {
+                    ok: !!j.ok, paired: !!j.paired, missing: !!j.missing,
+                    relay: j.relay || "", phones: j.phones || [], accounts: j.accounts || 0,
+                    settings: j.settings || "", error: j.error || ""
+                };
+                root.totemPhones = Array.isArray(j.phones) ? j.phones : [];
+                if (!root.totemRelayDraft || root.totemRelayDraft === (root.totemInfo.relay || ""))
+                    root.totemRelayDraft = j.relay || "";
+            } catch (e) {
+                root.totemInfo = ({ ok: false, paired: false, missing: false, relay: "", phones: [], accounts: 0, settings: "", error: "Could not read Totem config" });
+                root.totemPhones = [];
+            }
+        } }
+    }
+    Process {
+        id: totemActProc; running: false
+        property string kind: ""
+        stdout: StdioCollector { id: totemActOut; onStreamFinished: {
+            var t = totemActOut.text.trim();
+            try {
+                var j = JSON.parse(t || "{}");
+                root.totemMsg = j.error || j.message || (j.ok ? "Done." : "");
+                root.totemMsgBad = !j.ok;
+            } catch (e) {
+                root.totemMsg = t || "Done.";
+                root.totemMsgBad = false;
+            }
+            root.reloadTotem();
+        } }
+    }
+    function reloadTotem() { totemProc.running = false; totemProc.running = true }
+    function totemScript() { return root.repo + "/sea-totem.sh" }
+    function totemUnpair(name) {
+        if (!name) return;
+        root.totemMsg = "Forgetting " + name + "…"; root.totemMsgBad = false;
+        totemActProc.command = ["bash", root.totemScript(), "unpair", name];
+        totemActProc.running = false; totemActProc.running = true;
+    }
+    function totemResetPairing() {
+        root.totemMsg = "Clearing pairing…"; root.totemMsgBad = false;
+        totemActProc.command = ["bash", root.totemScript(), "reset"];
+        totemActProc.running = false; totemActProc.running = true;
+    }
+    function totemSaveRelay(url) {
+        var u = (url || "").trim();
+        if (!u) { root.totemMsg = "Relay URL is empty"; root.totemMsgBad = true; return }
+        root.totemMsg = "Saving relay…"; root.totemMsgBad = false;
+        root.totemRelayDraft = u;
+        totemActProc.command = ["bash", root.totemScript(), "set-relay", u];
+        totemActProc.running = false; totemActProc.running = true;
+    }
+    function totemOpenApp() {
+        Quickshell.execDetached(["bash", root.totemScript(), "open"]);
+    }
+    Timer {
+        id: totemRefreshTimer
+        interval: 5000
+        running: root.shown && root.tab === 36
+        repeat: true
+        onTriggered: root.reloadTotem()
+    }
     // native modes first; only fall back to common defaults if no native modes were reported
     function uniqueRes(m) {
         var seen={}, r=[];
@@ -1537,7 +1672,29 @@ Scope {
     // now: bar-specific controls were sharing "Appearance → bar theme" with the shell-wide
     // dark/light switch and the GTK/Qt app preference, which are not about the bar at all.
     property string apBarShape: "bar"       // bar | pills
-    property string apWsStyle:  "grow"      // grow | pill | circle
+    property int apBarInset: 8              // floating screen-edge gap (px)
+    property int apBarGap: 7
+    property int apBarPad: 7
+    property int apPillH: 26
+    property string apPillShape: "stadium"  // stadium | soft | pearl | bubble
+    property bool apBarPeek: true
+    property bool apBarCava: false
+    property bool apLockKeys: true
+    property string apWsStyle:  "grow"      // grow|pill|circle|pearl|bubble|tide|shell|droplet
+    // Outlines from Noctalia / end-4 / Material — see WsChip.qml header.
+    readonly property var wsStyleChoices: [
+        { k: "grow",   l: "Grow" },
+        { k: "pill",   l: "Pills" },
+        { k: "circle", l: "Circles" },
+        { k: "soft",   l: "Soft" },
+        { k: "hint",   l: "Focus hint" }
+    ]
+    readonly property var pillShapeChoices: [
+        { k: "stadium", l: "Stadium" },
+        { k: "soft",    l: "Soft" },
+        { k: "pearl",   l: "Pearl" },
+        { k: "bubble",  l: "Bubble" }
+    ]
     property string apWsLabel:  "arabic"    // what the workspace is CALLED on the bar
     // The chip shows the SCHEME, not its name: you pick a numbering by seeing it, the same
     // way you pick a logo by seeing it. "mandarin" tells you less than 一 二 三 does.
@@ -1606,7 +1763,7 @@ Scope {
     // MUST match shell.qml's defaultWidgetOrder — it is the same bar. This copy had drifted:
     // wgUpdates and wgNet appeared twice (so the reorder list showed two identical rows, and
     // dragging either wrote a duplicate into the saved order) and one widget was missing.
-    readonly property var defaultWidgetOrder: ["wgMpris","wgTray","wgQuick","wgAi","wgGithub","wgTotem","wgUpdates","wgNet","wgWeather","wgClipboard","wgNotif","wgWifi","wgBluetooth","wgKdeconnect","wgCaffeine","wgNight","wgSystem","wgMic","wgVolume","wgBattery","wgRec","wgClock","wgPower"]
+    readonly property var defaultWidgetOrder: ["wgMpris","wgTray","wgQuick","wgSeaGuard","wgAi","wgGithub","wgTotem","wgUpdates","wgNet","wgWeather","wgClipboard","wgNotif","wgStatus","wgWifi","wgBluetooth","wgGamepad","wgKdeconnect","wgCaffeine","wgNight","wgSystem","wgMic","wgVolume","wgBattery","wgRec","wgClock","wgPower"]
     property var apWidgetOrder: root.defaultWidgetOrder
     // left cluster order (mirrors shell.qml cfgLeftOrder)
     readonly property var defaultLeftOrder: ["lgLogo","lgWork","lgScratch","lgTitle"]
@@ -1617,12 +1774,21 @@ Scope {
         lgScratch: { i: "inventory_2", l: "Scratchpad", d: "How many windows are stashed — hidden while it holds none" },
         lgTitle: { i: "title",    l: "Window Title", d: "Class of the focused window" }
     })
-    // append any ids missing from a saved order (e.g. new ones added in an update)
+    // Merge widgets added by an update next to their default neighbour (matches shell.qml).
     function wgReconcile(order, def) {
         def = def || root.defaultWidgetOrder;
-        var res = order.slice();
-        for (var i = 0; i < def.length; i++)
-            if (res.indexOf(def[i]) < 0) res.push(def[i]);
+        var res = [];
+        for (var d = 0; d < order.length; d++)
+            if (res.indexOf(order[d]) < 0) res.push(order[d]);
+        for (var i = 0; i < def.length; i++) {
+            if (res.indexOf(def[i]) >= 0) continue;
+            var at = res.length;
+            for (var j = i - 1; j >= 0; j--) {
+                var k = res.indexOf(def[j]);
+                if (k >= 0) { at = k + 1; break; }
+            }
+            res.splice(at, 0, def[i]);
+        }
         return res;
     }
     // metadata for each widget id (icon · label · description · toggle-prop; "" prop = no toggle)
@@ -1630,15 +1796,18 @@ Scope {
         wgMpris:     { i: "play_circle",           l: "Media Player",      d: "Track info + controls — always sits in the bar centre", prop: "wgMpris" },
         wgTray:      { i: "grid_view",             l: "System Tray",       d: "Collapsible background app status-notifier icons",      prop: "wgTray" },
         wgQuick:     { i: "tune",                  l: "Control Center",    d: "Quick toggles (dark · caffeine · DND · Wi-Fi · BT) + power profile", prop: "wgQuick" },
+        wgSeaGuard:  { i: "shield",                l: "Sea Guard",         d: "Shared anti-doomscroll pool remaining & curfew status", prop: "wgSeaGuard" },
         wgAi:        { i: "auto_awesome",          l: "AI usage",          d: "Allowance left · Claude, GPT, Cursor/Grok, Gemini", prop: "wgAi" },
         wgGithub:    { i: "commit",                l: "GitHub",            d: "Commits today, streak, and watched-repo CI", prop: "wgGithub" },
         wgTotem:     { i: "password",              l: "Totem",             d: "2FA codes from your phone (Totem)",          prop: "wgTotem" },
         wgWeather:   { i: "cloud",                 l: "Weather",           d: "Current temperature and conditions",                    prop: "wgWeather" },
         wgClipboard: { i: "content_paste",         l: "Clipboard Manager", d: "Opens the clipboard-history search",                    prop: "wgClipboard" },
         wgNotif:     { i: "notifications",         l: "Notification Bell", d: "Unread-count badge + notification centre",              prop: "wgNotif" },
+        wgStatus:    { i: "tune",                  l: "Status Cluster",    d: "Compact Wi-Fi, Bluetooth, Volume & Control Center capsule", prop: "wgStatus" },
         wgWifi:      { i: "wifi",                   l: "Wi-Fi",             d: "Network status and signal strength",                    prop: "wgWifi" },
         wgBluetooth: { i: "bluetooth",             l: "Bluetooth",         d: "Adapter status + connected-devices list",               prop: "wgBluetooth" },
-        wgKdeconnect:{ i: "phonelink",             l: "KDE Connect",       d: "Phone battery + ring, send file, clipboard, files",     prop: "wgKdeconnect" },
+        wgGamepad:   { i: "sports_esports",        l: "Controllers",       d: "Shows while a controller is connected — battery & ping", prop: "wgGamepad" },
+        wgKdeconnect:{ i: "phonelink",             l: "Phone Link",        d: "Sea Link relay + sea-phone — battery, ring, files, clipboard", prop: "wgKdeconnect" },
         wgCaffeine:  { i: "coffee",                l: "Caffeine",          d: "Prevents screen dimming and auto-suspend",              prop: "wgCaffeine" },
         wgNight:     { i: "nightlight",            l: "Night light",       d: "One-tap warm-screen toggle on the bar",                 prop: "wgNight" },
         wgNet:       { i: "swap_vert",             l: "Network Speed",     d: "Live download / upload throughput",                      prop: "wgNet" },
@@ -1667,6 +1836,11 @@ Scope {
         { k: "both",  l: "icon + value" },
         { k: "icon",  l: "icon"         },
         { k: "value", l: "value"        }
+    ]
+    readonly property var wgPeekChoices: [
+        { k: "inherit", l: "follow bar" },
+        { k: "on",      l: "hover reveal" },
+        { k: "off",     l: "always show" }
     ]
     readonly property var wgGroundChoices: [
         { k: "filled",  l: "filled"  },
@@ -1973,7 +2147,7 @@ Scope {
     // Its own config file rather than a corner of appearance.json, because the SIDECAR reads
     // it too: sea-appmenu.py re-reads ~/.config/sea-shell/appmenu.json on every pass, so
     // "read menus in the background" takes effect without restarting the bar.
-    property bool gmEnabled: true
+    property bool gmEnabled: false
     property bool gmPrime: false
     property bool gmAccel: true
     property string gmDoctor: ""
@@ -2380,6 +2554,85 @@ Scope {
     property int apSubTab: 0
     property int idlSubTab: 0
     // ---------- bar widgets toggles ----------
+    property bool apDockLauncher: true
+    property bool wgStatus: true
+    property var  apBarShelf: []
+    readonly property var statusClusterMembers: ["wgQuick", "wgWifi", "wgBluetooth", "wgVolume", "wgMic"]
+    function isInStatusCluster(wid) {
+        return root.wgStatus && root.statusClusterMembers.indexOf(wid) >= 0;
+    }
+    function barPlace(wid) {
+        var m = root.wgMeta[wid];
+        if (!m || !m.prop) return "bar";
+        if (!root[m.prop]) return "off";
+        return (root.apBarShelf && root.apBarShelf.indexOf(wid) >= 0) ? "shelf" : "bar";
+    }
+    function setBarPlace(wid, place) {
+        var m = root.wgMeta[wid];
+        if (!m || !m.prop) return;
+        var sh = (root.apBarShelf || []).slice();
+        var idx = sh.indexOf(wid);
+        if (place === "off") {
+            root[m.prop] = false;
+            if (idx >= 0) sh.splice(idx, 1);
+        } else if (place === "shelf") {
+            root[m.prop] = true;
+            if (idx < 0) sh.push(wid);
+        } else {
+            root[m.prop] = true;
+            if (idx >= 0) sh.splice(idx, 1);
+        }
+        root.apBarShelf = sh;
+        root.saveAppearance();
+    }
+    function applyBarPreset(kind) {
+        if (kind === "tok") {
+            root.apBarShape = "pills";
+            root.apBarInset = 10;
+            root.apBarGap = 8;
+            root.apBarPad = 9;
+            root.apPillH = 28;
+            root.apPillShape = "stadium";
+            root.apBarPeek = true;
+            root.apHeight = Math.max(root.apHeight, 44);
+            root.apWsStyle = "hint";
+            root.apGlass = "frosted";
+            root.wgStatus = true; root.wgMpris = true; root.wgTray = true;
+            root.wgNotif = true; root.wgBattery = true; root.wgClock = true; root.wgPower = true;
+            root.wgWeather = true; root.wgUpdates = true; root.wgAi = true;
+            root.wgClipboard = true; root.wgCaffeine = true; root.wgNight = true;
+            root.wgSystem = true; root.wgKdeconnect = true;
+            root.wgNet = false; root.wgGithub = false; root.wgTotem = false;
+            root.apBarShelf = ["wgWeather", "wgUpdates", "wgAi", "wgClipboard", "wgCaffeine", "wgNight", "wgSystem", "wgKdeconnect"];
+            root.apLockKeys = true;
+        } else if (kind === "minimal") {
+            root.wgStatus = true; root.wgMpris = true; root.wgTray = false;
+            root.wgNotif = true; root.wgBattery = true; root.wgClock = true; root.wgPower = true;
+            root.wgWeather = true; root.wgUpdates = true; root.wgClipboard = true;
+            root.wgCaffeine = true; root.wgNight = true;
+            root.wgSystem = false; root.wgNet = false; root.wgAi = false;
+            root.wgGithub = false; root.wgTotem = false; root.wgKdeconnect = false;
+            root.apBarShelf = ["wgWeather", "wgUpdates", "wgClipboard", "wgCaffeine", "wgNight"];
+        } else if (kind === "balanced") {
+            root.wgStatus = true; root.wgMpris = true; root.wgTray = true;
+            root.wgNotif = true; root.wgBattery = true; root.wgClock = true; root.wgPower = true;
+            root.wgWeather = true; root.wgUpdates = true; root.wgAi = true;
+            root.wgClipboard = true; root.wgCaffeine = true; root.wgNight = true;
+            root.wgSystem = true; root.wgKdeconnect = true;
+            root.wgNet = false; root.wgGithub = false; root.wgTotem = false;
+            root.apBarShelf = ["wgWeather", "wgUpdates", "wgAi", "wgClipboard", "wgCaffeine", "wgNight", "wgSystem", "wgKdeconnect"];
+        } else if (kind === "telemetry") {
+            root.wgStatus = false;
+            root.wgQuick = true; root.wgWifi = true; root.wgBluetooth = true; root.wgVolume = true;
+            root.wgMpris = true; root.wgTray = true; root.wgNotif = true;
+            root.wgBattery = true; root.wgClock = true; root.wgPower = true;
+            root.wgWeather = true; root.wgUpdates = true; root.wgAi = true;
+            root.wgGithub = true; root.wgSystem = true; root.wgNet = true;
+            root.wgCaffeine = true; root.wgClipboard = false; root.wgNight = false;
+            root.apBarShelf = [];
+        }
+        root.saveAppearance();
+    }
     property bool wgMpris: true
     property bool wgTray: true
     property bool wgWeather: true
@@ -2387,6 +2640,7 @@ Scope {
     property bool wgNotif: true
     property bool wgWifi: true
     property bool wgBluetooth: true
+    property bool wgGamepad: true
     property bool wgKdeconnect: true
     property bool wgCaffeine: true
     property bool wgNet: true
@@ -2400,6 +2654,7 @@ Scope {
     property bool wgPower: true
     property bool wgQuick: true
     property bool wgAi: true
+    property bool wgSeaGuard: true
     property bool wgGithub: true
     property bool wgTotem: true
     property var apAiOn: ({ "claude": true, "codex": true, "cursor": true, "cursor-alt": true, "gemini": true })
@@ -2518,6 +2773,9 @@ Scope {
             if(j.dockZoom!==undefined) root.apDockZoom=!!j.dockZoom;
             if(j.dockRunning!==undefined) root.apDockRunning=!!j.dockRunning;
             if(j.dockLabels!==undefined) root.apDockLabels=!!j.dockLabels;
+            if(j.dockLauncher!==undefined) root.apDockLauncher=!!j.dockLauncher;
+            if(j.wgStatus!==undefined) root.wgStatus=!!j.wgStatus;
+            if(Array.isArray(j.barShelf)) root.apBarShelf=j.barShelf;
             if(j.mouseSens!==undefined) root.apMouseSens=j.mouseSens;
             if(j.accelProfile!==undefined) root.apAccelProfile=j.accelProfile;
             if(j.mouseNatural!==undefined) root.apMouseNatural=!!j.mouseNatural;
@@ -2560,6 +2818,7 @@ Scope {
             if(j.wgNotif!==undefined) root.wgNotif=!!j.wgNotif;
             if(j.wgWifi!==undefined) root.wgWifi=!!j.wgWifi;
             if(j.wgBluetooth!==undefined) root.wgBluetooth=!!j.wgBluetooth;
+            if(j.wgGamepad!==undefined) root.wgGamepad=!!j.wgGamepad;
             if(j.wgKdeconnect!==undefined) root.wgKdeconnect=!!j.wgKdeconnect;
             if(j.wgCaffeine!==undefined) root.wgCaffeine=!!j.wgCaffeine;
             if(j.wgNet!==undefined) root.wgNet=!!j.wgNet;
@@ -2573,6 +2832,7 @@ Scope {
             if(j.wgPower!==undefined) root.wgPower=!!j.wgPower;
             if(j.wgQuick!==undefined) root.wgQuick=!!j.wgQuick;
             if(j.wgAi!==undefined) root.wgAi=!!j.wgAi;
+            if(j.wgSeaGuard!==undefined) root.wgSeaGuard=!!j.wgSeaGuard;
             if(j.wgGithub!==undefined) root.wgGithub=!!j.wgGithub;
             if(j.wgTotem!==undefined) root.wgTotem=!!j.wgTotem;
             if(j.aiOn && typeof j.aiOn==="object") root.apAiOn=j.aiOn;
@@ -2583,7 +2843,19 @@ Scope {
             if(j.hotCorners && typeof j.hotCorners==="object") root.apHotCorners=j.hotCorners;
             if(j.sysShow!==undefined && Array.isArray(j.sysShow) && j.sysShow.length) root.apSysShow=j.sysShow;
             if(j.barShape==="bar"||j.barShape==="pills") root.apBarShape=j.barShape;
-            if(j.wsStyle==="grow"||j.wsStyle==="pill"||j.wsStyle==="circle") root.apWsStyle=j.wsStyle;
+            if(j.barInset!==undefined) root.apBarInset=Math.max(0, Math.min(28, Math.round(j.barInset)));
+            if(j.barGap!==undefined) root.apBarGap=Math.max(2, Math.min(16, Math.round(j.barGap)));
+            if(j.barPad!==undefined) root.apBarPad=Math.max(4, Math.min(16, Math.round(j.barPad)));
+            if(j.pillH!==undefined) root.apPillH=Math.max(20, Math.min(36, Math.round(j.pillH)));
+            if(j.pillShape==="stadium"||j.pillShape==="soft"||j.pillShape==="pearl"||j.pillShape==="bubble")
+                root.apPillShape = (j.pillShape === "pearl") ? "stadium" : j.pillShape;
+            if(j.barPeek!==undefined) root.apBarPeek=!!j.barPeek;
+            if(j.barCava!==undefined) root.apBarCava=!!j.barCava;
+            if(j.lockKeys!==undefined) root.apLockKeys=!!j.lockKeys;
+            if(j.wsStyle!==undefined) {
+                for (var wsi = 0; wsi < root.wsStyleChoices.length; wsi++)
+                    if (root.wsStyleChoices[wsi].k === j.wsStyle) { root.apWsStyle = j.wsStyle; break; }
+            }
             if(j.wsLabel!==undefined && (""+j.wsLabel).length>0) root.apWsLabel=""+j.wsLabel;
             if(j.barLogo!==undefined && (""+j.barLogo).length>0) root.apBarLogo=""+j.barLogo;
             if(j.barLogoPath!==undefined) root.apBarLogoPath=""+j.barLogoPath;
@@ -2654,6 +2926,7 @@ Scope {
             wgNotif: root.wgNotif,
             wgWifi: root.wgWifi,
             wgBluetooth: root.wgBluetooth,
+            wgGamepad: root.wgGamepad,
             wgKdeconnect: root.wgKdeconnect,
             wgCaffeine: root.wgCaffeine,
             wgNet: root.wgNet,
@@ -2665,6 +2938,7 @@ Scope {
             wgPower: root.wgPower,
             wgQuick: root.wgQuick,
             wgAi: root.wgAi,
+            wgSeaGuard: root.wgSeaGuard,
             wgGithub: root.wgGithub,
             wgTotem: root.wgTotem,
             aiOn: root.apAiOn,
@@ -2723,6 +2997,7 @@ Scope {
         if (p.wgNotif !== undefined) root.wgNotif = p.wgNotif;
         if (p.wgWifi !== undefined) root.wgWifi = p.wgWifi;
         if (p.wgBluetooth !== undefined) root.wgBluetooth = p.wgBluetooth;
+        if (p.wgGamepad !== undefined) root.wgGamepad = p.wgGamepad;
         if (p.wgKdeconnect !== undefined) root.wgKdeconnect = p.wgKdeconnect;
         if (p.wgCaffeine !== undefined) root.wgCaffeine = p.wgCaffeine;
         if (p.wgNet !== undefined) root.wgNet = p.wgNet;
@@ -2734,6 +3009,7 @@ Scope {
         if (p.wgPower !== undefined) root.wgPower = p.wgPower;
         if (p.wgQuick !== undefined) root.wgQuick = p.wgQuick;
         if (p.wgAi !== undefined) root.wgAi = p.wgAi;
+        if (p.wgSeaGuard !== undefined) root.wgSeaGuard = p.wgSeaGuard;
         if (p.wgGithub !== undefined) root.wgGithub = p.wgGithub;
         if (p.wgTotem !== undefined) root.wgTotem = p.wgTotem;
         if (p.aiOn && typeof p.aiOn === "object") root.apAiOn = p.aiOn;
@@ -2769,13 +3045,13 @@ Scope {
     // restores it — wgNet and wgUpdates were toggleable in the panel but absent from this list, so
     // switching between saved layouts left those two wherever they happened to be. wgRec is the
     // only correct omission: the recorder pill shows itself while recording and has no toggle.
-    readonly property var barToggleKeys: ["wgMpris","wgTray","wgWeather","wgClipboard","wgNotif","wgWifi","wgBluetooth","wgKdeconnect","wgCaffeine","wgNight","wgSystem","wgVolume","wgBattery","wgClock","wgPower","wgQuick","wgNet","wgUpdates","wgMic","wgAi","wgGithub","wgTotem"]
+    readonly property var barToggleKeys: ["wgMpris","wgTray","wgWeather","wgClipboard","wgNotif","wgStatus","wgWifi","wgBluetooth","wgGamepad","wgKdeconnect","wgCaffeine","wgNight","wgSystem","wgVolume","wgBattery","wgClock","wgPower","wgQuick","wgNet","wgUpdates","wgMic","wgAi","wgSeaGuard","wgGithub","wgTotem"]
     property var barLayouts: []
     Process { id: barLayoutsReadProc; running: true; command: ["sh","-c","cat \"$HOME/.config/sea-shell/bar-layouts.json\" 2>/dev/null || echo '[]'"]
         stdout: StdioCollector { id: blOut; onStreamFinished: { try { root.barLayouts = JSON.parse(blOut.text) } catch(e){ root.barLayouts = [] } } } }
     function saveBarLayout(name) {
         if (!name.trim()) return;
-        var p = { name: name.trim(), widgetOrder: root.apWidgetOrder, leftOrder: root.apLeftOrder, toggles: {} };
+        var p = { name: name.trim(), widgetOrder: root.apWidgetOrder, leftOrder: root.apLeftOrder, barShelf: root.apBarShelf, toggles: {} };
         for (var i = 0; i < root.barToggleKeys.length; i++) p.toggles[root.barToggleKeys[i]] = root[root.barToggleKeys[i]];
         var list = root.barLayouts.slice(); var idx = -1;
         for (var j = 0; j < list.length; j++) if (list[j].name === name.trim()) { idx = j; break; }
@@ -2787,6 +3063,7 @@ Scope {
     function loadBarLayout(p) {
         if (Array.isArray(p.widgetOrder) && p.widgetOrder.length > 0) root.apWidgetOrder = root.wgReconcile(p.widgetOrder);
         if (Array.isArray(p.leftOrder) && p.leftOrder.length > 0) root.apLeftOrder = root.wgReconcile(p.leftOrder, root.defaultLeftOrder);
+        if (Array.isArray(p.barShelf)) root.apBarShelf = p.barShelf;
         if (p.toggles) for (var i = 0; i < root.barToggleKeys.length; i++) { var k = root.barToggleKeys[i]; if (p.toggles[k] !== undefined) root[k] = p.toggles[k]; }
         root.saveAppearance();
     }
@@ -2830,6 +3107,9 @@ Scope {
             dockZoom:        root.apDockZoom,
             dockRunning:     root.apDockRunning,
             dockLabels:      root.apDockLabels,
+            dockLauncher:    root.apDockLauncher,
+            wgStatus:        root.wgStatus,
+            barShelf:        root.apBarShelf,
             modeSource:      root.apModeSource,
             autoDark:        root.apModeSource === "clock",
             wgStyle:         root.apWgStyle,
@@ -2845,6 +3125,7 @@ Scope {
             wgNotif:         root.wgNotif,
             wgWifi:          root.wgWifi,
             wgBluetooth:     root.wgBluetooth,
+            wgGamepad:       root.wgGamepad,
             wgKdeconnect:    root.wgKdeconnect,
             wgCaffeine:      root.wgCaffeine,
             wgNet:           root.wgNet,
@@ -2858,6 +3139,7 @@ Scope {
             wgPower:         root.wgPower,
             wgQuick:         root.wgQuick,
             wgAi:            root.wgAi,
+            wgSeaGuard:      root.wgSeaGuard,
             wgGithub:        root.wgGithub,
             wgTotem:         root.wgTotem,
             aiOn:            root.apAiOn,
@@ -2867,6 +3149,14 @@ Scope {
             wgMic:           root.wgMic,
             hotCorners:      root.apHotCorners,
             barShape:        root.apBarShape,
+            barInset:        Math.round(root.apBarInset),
+            barGap:          Math.round(root.apBarGap),
+            barPad:          Math.round(root.apBarPad),
+            pillH:           Math.round(root.apPillH),
+            pillShape:       root.apPillShape,
+            barPeek:         root.apBarPeek,
+            barCava:         root.apBarCava,
+            lockKeys:        root.apLockKeys,
             wsStyle:         root.apWsStyle,
             wsLabel:         root.apWsLabel,
             barLogo:         root.apBarLogo,
@@ -2952,11 +3242,16 @@ Scope {
         root.afterAppearanceSave(function() { Quickshell.execDetached(["sh", root.matugenScript]); });
     }
     // The wallpaper's OWN colours are a different case: choosing one of these is choosing what
-    // matching would have given you, so matching stays on.
+    // matching would have given you, so matching stays on. But re-running matugen wholesale
+    // always rewrites accent to Material primary and undoes every non-primary swatch the
+    // extract step offered — so apply THIS colour as the accent while still rebuilding the
+    // rest of the theme from the wallpaper.
     function pickPaletteAccent(c) {
         root.apAccent = c;
         root.saveAppearance();
-        root.afterAppearanceSave(function() { Quickshell.execDetached(["sh", root.matugenScript]); });
+        root.afterAppearanceSave(function() {
+            Quickshell.execDetached(["sh", root.matugenScript, "--force-accent", c]);
+        });
     }
     property string wpCycleScript:  Qt.resolvedUrl("sea-wallpaper-cycle.sh").toString().replace("file://","")
     property string wpRotateScript: Qt.resolvedUrl("sea-wallpaper-rotate.sh").toString().replace("file://","")
@@ -3005,10 +3300,13 @@ Scope {
         if (root.apMatugen) run("sh '"+root.matugenScript+"'");
         else { root.apAccent = "#63c7dd"; root.saveAppearance(); run("sh '"+root.matugenScript+"' --reset"); }
     }
-    // pick a matugen scheme algorithm — persist it, then re-derive the palette if matugen is on
+    // pick a matugen scheme algorithm — persist it, then re-derive the palette if matugen is on.
+    // Must wait for the save: starting matugen in the same breath raced the writer and often
+    // re-derived with the previous scheme, so the chip selection snapped back.
     function setScheme(s) {
         root.apScheme = s; root.saveAppearance();
-        if (root.apMatugen) run("sh '"+root.matugenScript+"'");
+        if (root.apMatugen)
+            root.afterAppearanceSave(function() { Quickshell.execDetached(["sh", root.matugenScript]); });
     }
     // matugen: derive a palette from the current wallpaper (pick any swatch)
     property bool matugenBusy: false
@@ -3090,15 +3388,24 @@ Scope {
     // you were typing into went with them, half a password and all.
     Timer { interval: 10000; running: root.shown && root.tab === 2 && root.wifiPwFor === ""; repeat: true; onTriggered: root.rescanWifi() }
 
-    // saved (known) wifi connections — for the forget button + "saved" tag
+    // saved (known) wifi connections — indexed by real 802-11-wireless.ssid (not connection.id,
+    // which tools like geteduroam rename to "eduroam (from geteduroam)")
+    property var savedMeta: WifiEnterprise.emptySaved()
     property var savedCons: []
     Process { id: savedScan; running: true
-        command: ["sh","-c","nmcli -t -f NAME,TYPE con show 2>/dev/null | awk -F: '$2==\"802-11-wireless\"{print $1}'"]
-        stdout: StdioCollector { id: savedOut; onStreamFinished: root.savedCons = savedOut.text.trim() ? savedOut.text.trim().split("\n") : [] } }
+        command: WifiEnterprise.savedScanCmd()
+        stdout: StdioCollector { id: savedOut; onStreamFinished: {
+            var m = WifiEnterprise.parseSaved(savedOut.text);
+            root.savedMeta = m;
+            root.savedCons = m.ssids;
+            if (root.wifiDevConnRaw !== "")
+                root.wifiDevConnecting = WifiEnterprise.resolveSsid(m, root.wifiDevConnRaw);
+        } } }
     function wifiForget(ssid) {
-        var e = ssid.replace(/'/g, "");
-        root.wifiMsg = "forgot “" + e + "”";
-        run("nmcli con delete id '" + e + "' 2>/dev/null"); wifiRefresh.start();
+        var uuids = WifiEnterprise.uuidsFor(root.savedMeta, ssid);
+        root.wifiMsg = "forgot “" + ssid + "”";
+        Quickshell.execDetached(WifiEnterprise.forgetCmd(uuids, ssid, false));
+        wifiRefresh.start();
     }
     // active connection details (ip · gateway · dns)
     property var netInfo: ({ dns: [] })
@@ -3136,6 +3443,7 @@ Scope {
     // Before this the only sign was a grey line of text above the list; the row you clicked
     // looked untouched until the scan after the handshake.
     property string wifiAsked: ""
+    property string wifiDevConnRaw: ""
     property string wifiDevConnecting: ""
     readonly property string wifiConnectingTo: root.wifiAsked !== "" ? root.wifiAsked : root.wifiDevConnecting
     property int wifiPhase: 0
@@ -3145,38 +3453,43 @@ Scope {
         command: ["sh","-c","nmcli -t -f TYPE,STATE,CONNECTION dev status 2>/dev/null | awk -F: '$1==\"wifi\"{print $2 \"\\t\" $3; exit}'"]
         stdout: StdioCollector { id: wdsOut; onStreamFinished: {
             var p = wdsOut.text.replace(/\n$/, "").split("\t");
-            root.wifiDevConnecting = (p[0] || "").indexOf("connecting") === 0 ? (p[1] || "network") : "";
+            var busy = (p[0] || "").indexOf("connecting") === 0;
+            root.wifiDevConnRaw = busy ? (p[1] || "") : "";
+            root.wifiDevConnecting = busy ? (WifiEnterprise.resolveSsid(root.savedMeta, p[1] || "") || "network") : "";
         } } }
     Timer { interval: root.wifiConnectingTo !== "" ? 1000 : 4000; repeat: true; triggeredOnStart: true
         running: root.shown && root.tab === 2; onTriggered: wifiDevState.running = true }
     function wifiConnect(ssid, secure) {
-        var e = ssid.replace(/'/g, "");
-        if (secure && root.savedCons.indexOf(ssid) >= 0) {
-            // known network → reconnect with the STORED password; prompt only on failure
-            root.wifiMsg = "connecting…"; root.wifiRetry = ssid; root.wifiAsked = ssid;
-            wifiJoin.command = ["sh","-c","nmcli con up id '" + e + "' 2>&1"];
+        var uuids = WifiEnterprise.uuidsFor(root.savedMeta, ssid);
+        if (uuids.length > 0) {
+            // known network → reconnect with its stored profile (works for PSK, PEAP, and
+            // EAP-TLS / geteduroam profiles whose connection.id differs from the SSID)
+            root.wifiMsg = "connecting…";
+            root.wifiRetry = (secure && !WifiEnterprise.isCertProfile(root.savedMeta, ssid)) ? ssid : "";
+            root.wifiAsked = ssid;
+            wifiJoin.command = WifiEnterprise.upCmd(uuids[0], true);
             wifiJoin.running = true; return;
         }
         if (secure) { root.wifiPwFor = ssid; root.wifiMsg = ""; return }
         root.wifiMsg = "connecting…"; root.wifiRetry = ""; root.wifiAsked = ssid;
-        wifiJoin.command = ["sh","-c","nmcli dev wifi connect '" + e + "' 2>&1"];
+        wifiJoin.command = ["sh", "-c", 'nmcli --wait 25 dev wifi connect "$1" 2>&1', "sea-wifi-open", ssid];
         wifiJoin.running = true;
     }
     // identity is only passed for 802.1X networks; they need a full EAP profile, not a PSK join
     function wifiJoinPw(ssid, pw, identity) {
         if (!pw.length) return;
         if (identity !== undefined && !identity.length) return;
-        var e = ssid.replace(/'/g, ""), p = pw.replace(/'/g, "'\\''");
         root.wifiMsg = "connecting…"; root.wifiPwFor = ""; root.wifiRetry = ""; root.wifiAsked = ssid;
         wifiJoin.command = identity !== undefined
             ? WifiEnterprise.joinCmd(ssid, identity, pw)
-            : ["sh","-c","nmcli dev wifi connect '" + e + "' password '" + p + "' 2>&1"];
+            : ["sh", "-c", 'nmcli --wait 25 dev wifi connect "$1" password "$2" 2>&1', "sea-wifi-psk", ssid, pw];
         wifiJoin.running = true;
     }
     function wifiDisconnect(ssid) {
-        var e = ssid.replace(/'/g, "");
-        root.wifiMsg = "disconnected from " + e;
-        run("nmcli con down id '" + e + "' 2>/dev/null"); wifiRefresh.start();
+        var uuids = WifiEnterprise.uuidsFor(root.savedMeta, ssid);
+        root.wifiMsg = "disconnected from " + ssid;
+        Quickshell.execDetached(WifiEnterprise.downCmd(uuids, ssid));
+        wifiRefresh.start();
     }
     Process { id: wifiJoin
         stdout: StdioCollector { id: wjOut; onStreamFinished: {
@@ -3487,15 +3800,15 @@ Scope {
             anchors.centerIn: parent
             width: Math.min((panel.screen ? panel.screen.width : parent.width) / panel.ui - 60, 1140)
             height: Math.min((panel.screen ? panel.screen.height : parent.height) / panel.ui - 60, 840)
-            radius: Math.max(12, Math.min(18, Tok.rCard))
+            radius: Tok.rDrop
             opacity: settingsMotion.progress
             scale: 0.975 + 0.025 * settingsMotion.progress
             transform: Translate { y: 16 * (1 - settingsMotion.progress) }
             layer.enabled: settingsMotion.progress > 0 && settingsMotion.progress < 1
             layer.smooth: true
             color: root.windowCanvas
-            border.width: 1
-            border.color: Tok.ruleHard
+            border.width: Tok.glassMode === "clear" ? 0 : 1
+            border.color: Tok.hairline
             clip: true
 
             MouseArea { anchors.fill: parent }
@@ -3559,13 +3872,13 @@ Scope {
                         Item { Layout.fillWidth: true }
                     }
 
-                    // Recessed macOS Search Field
+                    // Tok v2 Pill Search Field
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: 30; radius: 8
-                        color: Tok.light ? Qt.rgba(0, 0, 0, 0.055) : Qt.rgba(1, 1, 1, 0.07)
-                        border.width: navIn.activeFocus ? 1.5 : 1
-                        border.color: navIn.activeFocus ? Tok.accent : (Tok.light ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(1, 1, 1, 0.08))
+                        implicitHeight: 32; radius: 16
+                        color: Tok.wellFill
+                        border.width: navIn.activeFocus ? 1 : 0
+                        border.color: Tok.alpha(Tok.accent, 0.55)
                         Behavior on border.color { ColorAnimation { duration: Tok.mMicro } }
 
                         Sym {
@@ -3606,12 +3919,11 @@ Scope {
                         }
                     }
 
-                    // macOS Apple Account-style User Profile row
+                    // User Profile row
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: meCard.implicitHeight; radius: 8
-                        color: root.tab === 23 ? Tok.accentWash : (meMa.containsMouse ? root.rowHover : "transparent")
-                        border.width: root.tab === 23 ? 1 : 0; border.color: Tok.alpha(Tok.accent, 0.35)
+                        implicitHeight: meCard.implicitHeight; radius: Tok.rRow
+                        color: root.tab === 23 ? Tok.primaryContainer : (meMa.containsMouse ? root.rowHover : "transparent")
                         Behavior on color { ColorAnimation { duration: Tok.mMicro } }
                         ProfileCard {
                             id: meCard; width: parent.width; compact: true; flat: true
@@ -3690,45 +4002,132 @@ Scope {
                     }
 
                     // Streamlined macOS Sequoia Sidebar Categories (20 top-level panes)
-                    ColumnLayout {
-                        id: sbList
+                    Item {
+                        id: sbListWrap
                         visible: root.navQuery.length === 0
                         width: sbFlick.width
-                        spacing: 2
+                        height: sbList.implicitHeight
 
-                        // Connectivity
-                        TabBtn { icon: "wifi";                  label: "Network";            idx: 2 }
-                        TabBtn { icon: "bluetooth";             label: "Bluetooth";          idx: 9 }
-                        TabBtn { icon: "phonelink";             label: "Phone Link";         idx: 14 }
-                        GroupGap {}
+                        function itemY(targetIdx) {
+                            var _layout = sbList.implicitHeight;
+                            if (_layout <= 0) return -1;
+                            var kids = sbList.children;
+                            for (var i = 0; i < kids.length; i++) {
+                                if (kids[i] && kids[i].idx === targetIdx) return kids[i].y;
+                            }
+                            return -1;
+                        }
 
-                        // Sound & Attention
-                        TabBtn { icon: "notifications";         label: "Notifications";      idx: 24 }
-                        TabBtn { icon: "volume_up";             label: "Sound";              idx: 0 }
-                        TabBtn { icon: "hourglass_top";         label: "Screen Time";        idx: 18 }
-                        GroupGap {}
+                        // Zero-jump sliding hover pill behind sidebar items:
+                        // snaps in place when first appearing, glides smoothly between rows,
+                        // and holds briefly across group gaps/active pills so crossing groups never jumps.
+                        Rectangle {
+                            id: sbHoverPill
+                            readonly property real targetY: root.hoverSidebarIdx >= 0 && root.hoverSidebarIdx !== root.activeSidebarTab
+                                ? sbListWrap.itemY(root.hoverSidebarIdx) : -1
+                            property bool shown: false
+                            onTargetYChanged: {
+                                if (targetY >= 0) {
+                                    sbLeaveTimer.stop();
+                                    var canGlide = sbHoverPill.shown && !Tok.reducedMotion;
+                                    if (!canGlide) {
+                                        sbHoverYBeh.enabled = false;
+                                        sbHoverYAnim.stop();
+                                    } else {
+                                        sbHoverYBeh.enabled = true;
+                                    }
+                                    sbHoverPill.y = targetY;
+                                    sbHoverPill.shown = true;
+                                } else {
+                                    sbLeaveTimer.restart();
+                                }
+                            }
+                            Timer {
+                                id: sbLeaveTimer
+                                interval: 120
+                                onTriggered: sbHoverPill.shown = false
+                            }
+                            x: 0
+                            y: 0
+                            width: parent.width
+                            height: 36
+                            radius: 18
+                            color: root.rowHover
+                            opacity: sbHoverPill.shown ? 1 : 0
+                            visible: opacity > 0.005
+                            Behavior on y {
+                                id: sbHoverYBeh
+                                enabled: false
+                                NumberAnimation {
+                                    id: sbHoverYAnim
+                                    duration: Tok.mFast
+                                    easing.type: Easing.Bezier
+                                    easing.bezierCurve: Tok.mMove
+                                }
+                            }
+                            Behavior on opacity { NumberAnimation { duration: Tok.reducedMotion ? 0 : Tok.mFast } }
+                        }
 
-                        // Core System & Look (macOS Sequoia order)
-                        TabBtn { icon: "settings";              label: "General";            idx: 8; badge: attention.urgentCount }
-                        TabBtn { icon: "accessibility_new";     label: "Accessibility";      idx: 26 }
-                        TabBtn { icon: "palette";               label: "Appearance";         idx: 4 }
-                        TabBtn { icon: "view_agenda";           label: "Menu Bar";           idx: 20 }
-                        TabBtn { icon: "dock_to_bottom";        label: "Desktop & Dock";     idx: 16 }
-                        TabBtn { icon: "monitor";               label: "Displays";           idx: 1 }
-                        TabBtn { icon: "wallpaper";             label: "Wallpaper";          idx: 21 }
-                        GroupGap {}
+                        // Smooth sliding active pill behind sidebar items
+                        Rectangle {
+                            id: sbActivePill
+                            readonly property real targetY: sbListWrap.itemY(root.activeSidebarTab)
+                            property bool ready: false
+                            x: 0
+                            y: targetY >= 0 ? targetY : 0
+                            width: parent.width
+                            height: 36
+                            radius: 18
+                            color: Tok.primaryContainer
+                            visible: targetY >= 0
+                            onTargetYChanged: if (targetY >= 0 && !ready) Qt.callLater(function() { sbActivePill.ready = true })
+                            Behavior on y { enabled: sbActivePill.ready && !Tok.reducedMotion; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        }
 
-                        // Security, Lock & Power
-                        TabBtn { icon: "lock";                  label: "Lock Screen";        idx: 10 }
-                        TabBtn { icon: "shield";                label: "Privacy & Security"; idx: 27 }
-                        TabBtn { icon: "battery_charging_full"; label: "Battery & Power";    idx: 6 }
-                        GroupGap {}
+                        ColumnLayout {
+                            id: sbList
+                            z: 1
+                            width: parent.width
+                            spacing: 2
 
-                        // Gaming, Hardware & Apps
-                        TabBtn { icon: "sports_esports";        label: "Gaming";             idx: 25 }
-                        TabBtn { icon: "keyboard";              label: "Keyboard";           idx: 7 }
-                        TabBtn { icon: "mouse";                 label: "Mouse & Trackpad";   idx: 15 }
-                        TabBtn { icon: "apps";                  label: "Apps & Calendar";    idx: 22 }
+                            // Connectivity
+                            TabBtn { icon: "wifi";                  label: "Network";            idx: 2 }
+                            TabBtn { icon: "bluetooth";             label: "Bluetooth";          idx: 9 }
+                            TabBtn { icon: "phonelink";             label: "Phone Link";         idx: 14 }
+                            TabBtn { icon: "password";              label: "Totem";              idx: 36 }
+                            GroupGap {}
+
+                            // Sound & Attention
+                            TabBtn { icon: "notifications";         label: "Notifications";      idx: 24 }
+                            TabBtn { icon: "volume_up";             label: "Sound";              idx: 0 }
+                            TabBtn { icon: "hourglass_top";         label: "Screen Time";        idx: 18 }
+                            GroupGap {}
+
+                            // Core System & Look (macOS Sequoia order)
+                            TabBtn { icon: "settings";              label: "General";            idx: 8; badge: attention.urgentCount }
+                            TabBtn { icon: "accessibility_new";     label: "Accessibility";      idx: 26 }
+                            TabBtn { icon: "palette";               label: "Appearance";         idx: 4 }
+                            TabBtn { icon: "view_agenda";           label: "Menu Bar";           idx: 20 }
+                            TabBtn { icon: "dock_to_bottom";        label: "Desktop & Dock";     idx: 16 }
+                            TabBtn { icon: "monitor";               label: "Displays";           idx: 1 }
+                            TabBtn { icon: "wallpaper";             label: "Wallpaper";          idx: 21 }
+                            GroupGap {}
+
+                            // Security, Lock & Power
+                            TabBtn { icon: "lock";                  label: "Lock Screen";        idx: 10 }
+                            TabBtn { icon: "shield";                label: "Privacy & Security"; idx: 27 }
+                            TabBtn { icon: "battery_charging_full"; label: "Battery & Power";    idx: 6 }
+                            GroupGap {}
+
+                            // Gaming, Hardware & Apps
+                            TabBtn { icon: "sports_esports";        label: "Gaming";             idx: 25 }
+                            TabBtn { icon: "gamepad";               label: "Controllers";        idx: 37 }
+                            TabBtn { icon: "waves";                 label: "Currents";           idx: 38 }
+                            TabBtn { icon: "extension";             label: "Extensions";         idx: 39 }
+                            TabBtn { icon: "keyboard";              label: "Keyboard";           idx: 7 }
+                            TabBtn { icon: "mouse";                 label: "Mouse & Trackpad";   idx: 15 }
+                            TabBtn { icon: "apps";                  label: "Apps & Calendar";    idx: 22 }
+                        }
                     }
                 }
 
@@ -3865,8 +4264,7 @@ Scope {
                     width: colW
                     x: Math.max(24, (contentFlick.width - colW) / 2)
                     y: 20
-                    opacity: 0.72 + 0.28 * arrival
-                    transform: Translate { y: 6 * (1 - pane.arrival) }
+                    opacity: 0.86 + 0.14 * arrival
                     spacing: 16
 
                     // Existing & redesigned pages (all original tab IDs preserved)
@@ -3909,6 +4307,10 @@ Scope {
                     PageLoader { page: 33; source: Qt.resolvedUrl("SettingsPageBackup.qml") }
                     PageLoader { page: 34; source: Qt.resolvedUrl("SettingsPageHealth.qml") }
                     PageLoader { page: 35; source: Qt.resolvedUrl("SettingsPageWindowEffects.qml") }
+                    PageLoader { page: 36; source: Qt.resolvedUrl("SettingsPageTotem.qml") }
+                    PageLoader { page: 37; source: Qt.resolvedUrl("SettingsPageControllers.qml") }
+                    PageLoader { page: 38; source: Qt.resolvedUrl("SettingsPageCurrents.qml") }
+                    PageLoader { page: 39; source: Qt.resolvedUrl("SettingsPageExtensions.qml") }
                 }
             }
 

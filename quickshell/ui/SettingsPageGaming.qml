@@ -11,9 +11,91 @@ ColumnLayout {
     spacing: 14
 
     readonly property string gamingScript: Qt.resolvedUrl("sea-gaming.py").toString().replace("file://", "")
-    property var gameDefaults: ({ gamemode: true, game_mode_on_play: true, mangohud: false, gamescope: "" })
+    readonly property string replayScript: Qt.resolvedUrl("sea-replay.sh").toString().replace("file://", "")
+    property var gameDefaults: ({ gamemode: true, game_mode_on_play: true, mangohud: false, mh_silent: false, runner: "", gamescope: "" })
+    property var runnersList: []
+    property var storageData: ({})
+    property bool replayActive: false
+    property int replaySecs: 30
     property string gamingFan: "custom"
     property string hudConfText: ""
+    property var gmCfg: ({
+        tier: "standard",
+        vrr: true,
+        tearing: false,
+        disable_night_light: true,
+        boost_refresh: true,
+        audio_sink: "",
+        scx_sched: "keep",
+        freeze_apps: false,
+        freeze_list: ["chromium", "brave", "firefox", "zen-bin", "discord", "vesktop"],
+        auto_detect: true,
+        auto_classes: ["gamescope", "steam_app_", "ryujinx", "eden", "yuzu", "dolphin-emu", "retroarch", "pcsx2", "rpcs3", "cemu", "minecraft", "lutris", "heroic"]
+    })
+    property var audioSinks: []
+
+    function fmtBytes(b) {
+        b = b || 0;
+        return b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round(b / 1e6) + " MB";
+    }
+    Process {
+        id: gmRunnersProc
+        running: root.shown && root.tab === 25
+        command: ["python3", gamingScript, "runners"]
+        stdout: StdioCollector { onStreamFinished: { try { runnersList = JSON.parse(text.trim() || "[]"); } catch (e) {} } }
+    }
+    Process {
+        id: gmStorageProc
+        running: root.shown && root.tab === 25
+        command: ["python3", gamingScript, "storage"]
+        stdout: StdioCollector { onStreamFinished: { try { storageData = JSON.parse(text.trim() || "{}"); } catch (e) {} } }
+    }
+    Process {
+        id: gmReplayProc
+        running: root.shown && root.tab === 25
+        command: ["sh", replayScript, "status"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var t = text.trim();
+                if (t.indexOf("active|") === 0) { replayActive = true; replaySecs = parseInt(t.slice(7), 10) || 30; }
+                else replayActive = false;
+            }
+        }
+    }
+    Timer { id: storageReloadTimer; interval: 600; onTriggered: gmStorageProc.running = true }
+
+    function patchGmCfg(patch) {
+        gmCfg = Object.assign({}, gmCfg, patch);
+        gmCfgFile.setText(JSON.stringify(gmCfg, null, 2));
+    }
+
+    FileView {
+        id: gmCfgFile
+        path: Quickshell.env("HOME") + "/.config/sea-shell/gamemode.json"
+        printErrors: false
+        watchChanges: true
+        onLoaded: {
+            try { gmCfg = Object.assign({}, gmCfg, JSON.parse(text())); } catch (e) {}
+        }
+        onFileChanged: reload()
+    }
+
+    Process {
+        id: gmSinkProc
+        running: root.shown && root.tab === 25
+        command: ["python3", "-c",
+            "import json, subprocess\n"
+            + "try:\n"
+            + "  sinks = json.loads(subprocess.check_output(['pactl','-f','json','list','sinks'], text=True))\n"
+            + "  print(json.dumps([{'name': s.get('name',''), 'desc': s.get('description') or s.get('name','')} for s in sinks]))\n"
+            + "except Exception:\n"
+            + "  print('[]')"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { audioSinks = JSON.parse(text.trim() || "[]"); } catch (e) { audioSinks = []; }
+            }
+        }
+    }
 
     function reloadDefaults() { gameDefProc.running = true }
     function patchDefaults(patch) {
@@ -555,6 +637,252 @@ ColumnLayout {
         desc: "Stop seashell, wallpaper daemon, and clipboard watchers while game mode is on for zero shell RAM/CPU overhead. Restores automatically on game exit or Super+Shift+G."
         on: root.apSuspendShellGaming
         onToggled: { root.apSuspendShellGaming = !root.apSuspendShellGaming; root.saveAppearance() }
+    }
+
+    Section { title: "Display, audio & automation"; icon: "tune" }
+    ToggleCard {
+        icon: "sync"
+        title: "Fullscreen VRR (Adaptive Sync)"
+        desc: "Enable Hyprland fullscreen VRR (misc:vrr = 2) in game mode and restore on exit"
+        on: gmCfg.vrr !== false
+        onToggled: patchGmCfg({ vrr: !(gmCfg.vrr !== false) })
+    }
+    ToggleCard {
+        icon: "nightlight"
+        title: "Pause Night Light while gaming"
+        desc: "Stops hyprsunset during game mode so game colours stay accurate, then restarts it on exit"
+        on: gmCfg.disable_night_light !== false
+        onToggled: patchGmCfg({ disable_night_light: !(gmCfg.disable_night_light !== false) })
+    }
+    ToggleCard {
+        icon: "speed"
+        title: "Boost monitor to max refresh rate"
+        desc: "Raises a battery-saver 60 Hz panel to its highest supported Hz while playing, then restores it"
+        on: gmCfg.boost_refresh !== false
+        onToggled: patchGmCfg({ boost_refresh: !(gmCfg.boost_refresh !== false) })
+    }
+    ToggleCard {
+        icon: "flash_on"
+        title: "Allow tearing (lowest latency)"
+        desc: "Enables general:allow_tearing in Hyprland while game mode is active for competitive games"
+        on: !!gmCfg.tearing
+        onToggled: patchGmCfg({ tearing: !gmCfg.tearing })
+    }
+    ToggleCard {
+        icon: "ac_unit"
+        title: "Freeze heavy background apps"
+        desc: "Sends SIGSTOP to browsers & Electron apps during game mode to free CPU/RAM, and resumes them on exit"
+        on: !!gmCfg.freeze_apps
+        onToggled: patchGmCfg({ freeze_apps: !gmCfg.freeze_apps })
+    }
+    ToggleCard {
+        icon: "auto_awesome"
+        title: "Auto-detect emulators & non-Steam games"
+        desc: "Turns game mode on automatically for Ryujinx, Eden, Dolphin, RetroArch, PCSX2, RPCS3, Heroic, Lutris, and Minecraft"
+        on: gmCfg.auto_detect !== false
+        onToggled: patchGmCfg({ auto_detect: !(gmCfg.auto_detect !== false) })
+    }
+
+    MacList {
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.margins: 12
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Sym { text: "headphones"; sz: 17; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Auto-switch audio output in game mode"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Route sound to a headset, DAC, or Switch 2 Pro 3.5mm jack on play, then restore speakers"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Chip {
+                    label: "Keep current"
+                    on: !(gmCfg.audio_sink && gmCfg.audio_sink.length)
+                    onPicked: patchGmCfg({ audio_sink: "" })
+                }
+                Repeater {
+                    model: audioSinks
+                    delegate: Chip {
+                        required property var modelData
+                        label: modelData.desc.length > 28 ? (modelData.desc.slice(0, 26) + "…") : modelData.desc
+                        on: gmCfg.audio_sink === modelData.name
+                        onPicked: patchGmCfg({ audio_sink: modelData.name })
+                    }
+                }
+            }
+        }
+    }
+
+    Section { title: "Runners, replay & storage"; icon: "deployed_code" }
+    ToggleCard {
+        icon: "analytics"
+        title: "Silent FPS logging by default (no HUD)"
+        desc: "Runs MangoHud with no_display + autostart_log so every game records FPS & 1% low in Saved Runs without an overlay"
+        on: !!gameDefaults.mh_silent
+        onToggled: patchDefaults({ mh_silent: !gameDefaults.mh_silent })
+    }
+    MacList {
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.margins: 12; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Sym { text: "deployed_code"; sz: 17; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { text: "Default Proton / Compatibility Runner"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { text: "Auto-discovered from Steam, /usr/share/steam/compatibilitytools.d, Heroic & Lutris (overridable per game)"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Chip { label: "Launcher default"; on: !(gameDefaults.runner && gameDefaults.runner.length); onPicked: patchDefaults({ runner: "" }) }
+                Repeater {
+                    model: runnersList
+                    delegate: Chip {
+                        required property var modelData
+                        label: modelData.name
+                        on: gameDefaults.runner === modelData.id
+                        onPicked: patchDefaults({ runner: modelData.id })
+                    }
+                }
+            }
+        }
+        MacDivider {}
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.margins: 12; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Sym { text: "memory"; sz: 17; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { text: "sched-ext CPU scheduler in Game Mode"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { text: "Switches scx_loader to gaming mode automatically when passwordless Polkit rule is installed (scripts/install-scx-polkit.sh)"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: [
+                        { k: "keep", l: "Keep current" }, { k: "lavd", l: "scx_lavd" },
+                        { k: "bpfland", l: "scx_bpfland" }, { k: "flash", l: "scx_flash" }, { k: "rusty", l: "scx_rusty" }
+                    ]
+                    delegate: Chip {
+                        required property var modelData
+                        label: modelData.l
+                        on: (gmCfg.scx_sched || "keep") === modelData.k
+                        onPicked: patchGmCfg({ scx_sched: modelData.k })
+                    }
+                }
+            }
+        }
+        MacDivider {}
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.margins: 12; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Sym { text: "replay"; sz: 17; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { text: "Instant Replay (NVENC rolling buffer)"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { text: "Continuously buffers the last 30s or 60s of gameplay via hardware NVENC into ~/Videos/Recordings"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                }
+                IndBtn {
+                    visible: replayActive
+                    text: "Save clip"
+                    rank: "primary"
+                    onActivated: Quickshell.execDetached(["sh", replayScript, "save"])
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                Repeater {
+                    model: [{ v: 0, l: "Off" }, { v: 30, l: "Last 30s" }, { v: 60, l: "Last 60s" }]
+                    delegate: Chip {
+                        required property var modelData
+                        label: modelData.l
+                        on: (modelData.v === 0 && !replayActive) || (replayActive && replaySecs === modelData.v)
+                        onPicked: {
+                            if (modelData.v === 0) {
+                                replayActive = false;
+                                Quickshell.execDetached(["sh", replayScript, "stop"]);
+                            } else {
+                                replayActive = true; replaySecs = modelData.v;
+                                Quickshell.execDetached(["sh", replayScript, "start", "" + modelData.v]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        MacDivider {}
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.margins: 12; spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                Sym { text: "cleaning_services"; sz: 17; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 1
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Gaming storage & cache cleaner"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text {
+                        Layout.fillWidth: true; elide: Text.ElideRight
+                        text: "Shaders: " + fmtBytes(storageData.shader_cache_bytes)
+                            + " · Logs: " + fmtBytes(storageData.mangohud_logs_bytes)
+                            + " · Art: " + fmtBytes(storageData.art_cache_bytes)
+                        color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans
+                    }
+                }
+            }
+            Flow {
+                Layout.fillWidth: true; spacing: 6
+                IndBtn { text: "Clear shader cache"; onActivated: { Quickshell.execDetached(["python3", gamingScript, "clean-cache", "shaders"]); storageReloadTimer.restart(); } }
+                IndBtn { text: "Clear FPS logs"; onActivated: { Quickshell.execDetached(["python3", gamingScript, "clean-cache", "logs"]); storageReloadTimer.restart(); } }
+                IndBtn { text: "Clear art cache"; onActivated: { Quickshell.execDetached(["python3", gamingScript, "clean-cache", "art"]); storageReloadTimer.restart(); } }
+            }
+        }
+    }
+
+    Section { title: "Quick Access & controllers"; icon: "dock_to_right" }
+    MacList {
+        Item {
+            Layout.fillWidth: true; implicitHeight: 62
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 12
+                Sym { text: "dock_to_right"; sz: 18; color: Tok.accent }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text { text: "In-Game Quick Access overlay"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { text: "Slide-over HUD for fans, MangoHud, audio, brightness, controllers & capture. Trigger via C button or IPC."; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                }
+                IndBtn {
+                    text: "Open"
+                    rank: "primary"
+                    onActivated: Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "qam", "toggle"])
+                }
+            }
+        }
+        MacDivider {}
+        Item {
+            Layout.fillWidth: true; implicitHeight: 58
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 12
+                Sym { text: "gamepad"; sz: 18; color: Tok.ink2 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Controllers, outline tester & GL / GR / C paddles"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500 }
+                    Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Test Switch 2 Pro, Switch Pro, DualSense, or Xbox Series and customize back paddles"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+                }
+                IndBtn {
+                    text: "Controllers"
+                    onActivated: root.showTab(37)
+                }
+            }
+        }
     }
 
     Section { title: "Fans in game mode"; icon: "mode_fan" }

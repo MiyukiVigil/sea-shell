@@ -18,8 +18,13 @@ Item {
     property var coreServices: []
     property string logUnit: ""
     property string logText: ""
+    property var localProjects: []
+    property string lanIp: "127.0.0.1"
+    property string diffRepo: ""
+    property string diffText: ""
     readonly property string portsScript: Qt.resolvedUrl("sea-ports.py").toString().replace("file://", "")
     readonly property string svcScript: Qt.resolvedUrl("sea-services.py").toString().replace("file://", "")
+    readonly property string projScript: Qt.resolvedUrl("sea-projects.py").toString().replace("file://", "")
     signal openGithub()
     signal refreshGithub()
     signal focusAi(string id)
@@ -27,9 +32,67 @@ Item {
     function refreshPorts() {
         if (!portsProc.running) portsProc.running = true;
         if (!svcProc.running) svcProc.running = true;
+        if (!projProc.running) projProc.running = true;
     }
     onActiveChanged: if (active) refreshPorts()
     Component.onCompleted: if (active) refreshPorts()
+
+    Process {
+        id: projProc
+        command: ["python3", hub.projScript, "list"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var j = JSON.parse(text.trim() || "{}");
+                    if (j && j.ok) {
+                        hub.localProjects = j.projects || [];
+                        hub.lanIp = j.lan_ip || "127.0.0.1";
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+    Process {
+        id: projDiffProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var j = JSON.parse(text.trim() || "{}");
+                    if (j && j.ok) { hub.diffRepo = j.path || ""; hub.diffText = j.text || ""; }
+                } catch (e) {}
+            }
+        }
+    }
+    function peekDiff(path) {
+        if (hub.diffRepo === path) { hub.diffRepo = ""; hub.diffText = ""; return; }
+        projDiffProc.command = ["python3", hub.projScript, "diff", path];
+        projDiffProc.running = false;
+        projDiffProc.running = true;
+    }
+    function openPortOnPhone(port) {
+        var url = "http://" + hub.lanIp + ":" + port;
+        var sc = Qt.resolvedUrl("sea-phone.sh").toString().replace("file://", "");
+        Quickshell.execDetached(["sh", sc, "open-url", url]);
+    }
+    function tunnelPort(port) {
+        Quickshell.execDetached(["python3", hub.portsScript, "tunnel", "" + port]);
+    }
+    Process {
+        id: ctLogProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var j = JSON.parse(text.trim() || "{}");
+                    if (j && j.ok) { hub.logUnit = "container:" + j.id; hub.logText = j.lines || ""; }
+                } catch (e) {}
+            }
+        }
+    }
+    function peekContainerLogs(cid) {
+        if (hub.logUnit === "container:" + cid) { hub.logUnit = ""; hub.logText = ""; return; }
+        ctLogProc.command = ["python3", hub.portsScript, "container-logs", cid];
+        ctLogProc.running = false; ctLogProc.running = true;
+    }
 
     Process {
         id: svcProc
@@ -95,11 +158,10 @@ Item {
         portsAfterKill.restart();
     }
 
-    readonly property color groupFill: Tok.surface
-    readonly property color groupRule: Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
-    readonly property color cardSheen: Tok.light ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(1, 1, 1, 0.045)
-    readonly property color rowHover: Tok.alpha(Tok.ink, Tok.light ? 0.05 : 0.075)
-    readonly property color track: Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
+    readonly property color groupFill: Tok.wellFill
+    readonly property color groupRule: Tok.hairline
+    readonly property color rowHover: Tok.podFill
+    readonly property color track: Tok.track
 
     function levelColor(level) {
         var n = Number(level) || 0;
@@ -131,6 +193,8 @@ Item {
     component Group: ColumnLayout {
         id: grp
         property string title: ""
+        property string icon: ""
+        property color iconTint: Tok.accent
         property string note: ""
         property bool fill: false
         default property alias content: body.data
@@ -141,6 +205,13 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: Tok.s1
             Layout.rightMargin: Tok.s1
+            spacing: Tok.s2
+            Rectangle {
+                visible: grp.icon !== ""
+                implicitWidth: 22; implicitHeight: 22; radius: 7
+                color: Tok.alpha(grp.iconTint, Tok.light ? 0.14 : 0.22)
+                Text { anchors.centerIn: parent; text: grp.icon; font.family: "Material Symbols Rounded"; font.pixelSize: 14; color: grp.iconTint }
+            }
             IndText { text: grp.title; sz: Tok.tDense; font.weight: Font.Bold }
             Item { Layout.fillWidth: true }
             IndText { visible: grp.note !== ""; text: grp.note; sz: Tok.tData; color: Tok.ink3 }
@@ -149,16 +220,9 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: grp.fill
             implicitHeight: body.implicitHeight + Tok.s4 * 2
-            radius: Math.min(18, Tok.r + 4)
+            radius: Tok.rPod
             color: hub.groupFill
-            border.width: 1
-            border.color: hub.groupRule
             clip: true
-            Rectangle {
-                anchors { top: parent.top; left: parent.left; right: parent.right; topMargin: 1; leftMargin: 10; rightMargin: 10 }
-                height: 1
-                color: hub.cardSheen
-            }
             ColumnLayout {
                 id: body
                 anchors {
@@ -177,7 +241,7 @@ Item {
         spacing: 4
         Text {
             visible: icon !== ""
-            text: icon; font.family: "Material Symbols Outlined"; font.pixelSize: 13
+            text: icon; font.family: "Material Symbols Rounded"; font.pixelSize: 13
             color: Tok.ink3; anchors.verticalCenter: parent.verticalCenter
         }
         IndText { text: parent.text; sz: Tok.tData; color: Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
@@ -196,6 +260,8 @@ Item {
 
             Group {
                 title: "GitHub"
+                icon: "commit"
+                iconTint: Tok.accent
                 note: github.ok ? ("@" + (github.login || "")) : ""
                 fill: true
 
@@ -288,6 +354,7 @@ Item {
                             height: cCol.implicitHeight + Tok.s3
                             radius: Tok.r
                             color: cMa.containsMouse ? hub.rowHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: Tok.mFast } }
                             ColumnLayout {
                                 id: cCol
                                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: Tok.s2 }
@@ -341,26 +408,26 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: 36
-                        radius: Tok.r
-                        color: openMa.containsMouse ? Tok.accentWash : hub.track
-                        border.width: 1; border.color: Tok.alpha(Tok.accent, 0.25)
+                        radius: 18
+                        color: openMa.containsMouse ? Tok.accent : Tok.primaryContainer
+                        Behavior on color { ColorAnimation { duration: Tok.mFast } }
                         IndText {
                             anchors.centerIn: parent
                             text: github.ok ? ("Open github.com/" + github.login) : "Open GitHub"
-                            sz: Tok.tData; color: Tok.accent; font.weight: Font.Medium
+                            sz: Tok.tData; color: openMa.containsMouse ? Tok.accentInk : Tok.containerInk; font.weight: Font.DemiBold
                         }
                         MouseArea { id: openMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.openGithub() }
                     }
                     Rectangle {
-                        implicitWidth: refreshRow.implicitWidth + Tok.s4
+                        implicitWidth: refreshRow.implicitWidth + Tok.s4 + 4
                         implicitHeight: 36
-                        radius: Tok.r
-                        color: refreshMa.containsMouse ? hub.rowHover : hub.track
-                        border.width: 1; border.color: hub.groupRule
+                        radius: 18
+                        color: refreshMa.containsMouse ? Tok.podFill : Tok.track
+                        Behavior on color { ColorAnimation { duration: Tok.mFast } }
                         Row {
                             id: refreshRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: "refresh"; font.family: "Material Symbols Outlined"; font.pixelSize: 16; color: Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
-                            IndText { text: "Refresh"; sz: Tok.tData; color: Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "refresh"; font.family: "Material Symbols Rounded"; font.pixelSize: 16; color: Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
+                            IndText { text: "Refresh"; sz: Tok.tData; color: Tok.ink2; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
                         }
                         MouseArea { id: refreshMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.refreshGithub() }
                     }
@@ -368,98 +435,142 @@ Item {
             }
         }
 
-        // -------- right: richer repo cards + AI --------
-        ColumnLayout {
+        // -------- right: scrollable repo cards, AI plans, ports, services & local projects --------
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredWidth: 2
-            spacing: Tok.s4
+
+            Flickable {
+                id: rightFlick
+                anchors.fill: parent
+                clip: true
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: width
+                contentHeight: rightCol.implicitHeight
+
+                ColumnLayout {
+                    id: rightCol
+                    width: rightFlick.width
+                    spacing: Tok.s4
 
             Group {
                 title: "Watched repos"
+                icon: "folder_special"
+                iconTint: Tok.seaTone
                 note: (github.repos || []).length ? (github.repos.length + " tracked") : ""
-                fill: true
 
-                ColumnLayout {
+                Item {
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: Tok.s2
+                    implicitHeight: (github.repos || []).length > 0 ? Math.min(260, Math.max(84, repoCol.implicitHeight)) : 64
 
-                    Repeater {
-                        model: github.repos || []
-                        delegate: Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.minimumHeight: 72
-                            Layout.maximumHeight: 110
-                            radius: Tok.r
-                            color: repoMa.containsMouse ? hub.rowHover : Tok.alpha(Tok.ink, Tok.light ? 0.03 : 0.04)
-                            border.width: 1
-                            border.color: hub.groupRule
-                            ColumnLayout {
-                                anchors.fill: parent; anchors.margins: Tok.s3; spacing: Tok.s1
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Tok.s2
-                                    Rectangle {
-                                        width: 9; height: 9; radius: 4.5
-                                        color: hub.ciColor(modelData.ci)
-                                    }
-                                    IndText {
-                                        text: modelData.repo || ""
-                                        sz: Tok.tDense; font.weight: Font.DemiBold
-                                        elide: Text.ElideMiddle; Layout.fillWidth: true
-                                    }
-                                    Text {
-                                        text: "open_in_new"
-                                        font.family: "Material Symbols Outlined"
-                                        font.pixelSize: 15
-                                        color: Tok.ink3
-                                    }
-                                }
-                                IndText {
-                                    visible: (modelData.desc || "") !== ""
-                                    Layout.fillWidth: true
-                                    text: modelData.desc || ""
-                                    sz: Tok.tData; color: Tok.ink3
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 1
-                                }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: Tok.s3
-                                    StatChip { icon: "star"; text: String(modelData.stars || 0) }
-                                    StatChip { icon: "fork_right"; text: String(modelData.forks || 0) }
-                                    StatChip { icon: "merge"; text: (modelData.prs || 0) + " PR" }
-                                    StatChip { icon: "bug_report"; text: (modelData.issues || 0) + " iss" }
-                                    StatChip {
-                                        visible: (modelData.lang || "") !== ""
-                                        icon: "code"
-                                        text: modelData.lang || ""
-                                    }
-                                    StatChip {
-                                        visible: (modelData.pushed || "") !== ""
-                                        icon: "schedule"
-                                        text: modelData.pushed || ""
-                                    }
-                                    StatChip {
-                                        icon: "check_circle"
-                                        text: hub.ciLabel(modelData.ci)
-                                    }
-                                }
+                    // Isolate wheel scrolling to Watched repos so scrolling repos never scrolls AI plans / Local ports
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        z: 10
+                        onWheel: (w) => {
+                            if (repoFlick.contentHeight > repoFlick.height + 1) {
+                                var maxY = Math.max(0, repoFlick.contentHeight - repoFlick.height);
+                                repoFlick.contentY = Math.max(0, Math.min(maxY, repoFlick.contentY - w.angleDelta.y * 0.55));
+                                w.accepted = true;
+                            } else {
+                                w.accepted = false;
                             }
-                            MouseArea {
-                                id: repoMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: if (modelData.url) Quickshell.execDetached(["xdg-open", modelData.url])
+                        }
+                    }
+
+                    Flickable {
+                        id: repoFlick
+                        anchors.fill: parent
+                        visible: (github.repos || []).length > 0
+                        clip: true
+                        flickableDirection: Flickable.VerticalFlick
+                        boundsBehavior: Flickable.StopAtBounds
+                        contentWidth: width
+                        contentHeight: repoCol.implicitHeight
+
+                        Column {
+                            id: repoCol
+                            width: repoFlick.width
+                            spacing: Tok.s2
+
+                            Repeater {
+                                model: github.repos || []
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: repoCol.width
+                                    height: repoCardCol.implicitHeight + Tok.s3 * 2
+                                    radius: Tok.rRow
+                                    color: repoMa.containsMouse ? Tok.surfHigh : Tok.podFill
+                                    Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                                    ColumnLayout {
+                                        id: repoCardCol
+                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Tok.s3 }
+                                        spacing: Tok.s1
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Tok.s2
+                                            Rectangle {
+                                                width: 9; height: 9; radius: 4.5
+                                                color: hub.ciColor(modelData.ci)
+                                            }
+                                            IndText {
+                                                text: modelData.repo || ""
+                                                sz: Tok.tDense; font.weight: Font.DemiBold
+                                                elide: Text.ElideMiddle; Layout.fillWidth: true
+                                            }
+                                            Text {
+                                                text: "open_in_new"
+                                                font.family: "Material Symbols Rounded"
+                                                font.pixelSize: 15
+                                                color: Tok.ink3
+                                            }
+                                        }
+                                        IndText {
+                                            visible: (modelData.desc || "") !== ""
+                                            Layout.fillWidth: true
+                                            text: modelData.desc || ""
+                                            sz: Tok.tData; color: Tok.ink3
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: Tok.s3
+                                            StatChip { icon: "star"; text: String(modelData.stars || 0) }
+                                            StatChip { icon: "fork_right"; text: String(modelData.forks || 0) }
+                                            StatChip { icon: "merge"; text: (modelData.prs || 0) + " PR" }
+                                            StatChip { icon: "bug_report"; text: (modelData.issues || 0) + " iss" }
+                                            StatChip {
+                                                visible: (modelData.lang || "") !== ""
+                                                icon: "code"
+                                                text: modelData.lang || ""
+                                            }
+                                            StatChip {
+                                                visible: (modelData.pushed || "") !== ""
+                                                icon: "schedule"
+                                                text: modelData.pushed || ""
+                                            }
+                                            StatChip {
+                                                icon: "check_circle"
+                                                text: hub.ciLabel(modelData.ci)
+                                            }
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: repoMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (modelData.url) Quickshell.execDetached(["xdg-open", modelData.url])
+                                    }
+                                }
                             }
                         }
                     }
 
                     IndText {
+                        anchors.fill: parent
                         visible: !(github.repos || []).length
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         text: "Add repos to ~/.config/sea-shell/github-repos.json"
@@ -470,27 +581,48 @@ Item {
 
             Group {
                 title: "AI plans"
+                icon: "auto_awesome"
+                iconTint: Tok.accent
                 note: aiBarValue
 
-                Repeater {
-                    model: Math.min(4, aiTools.length)
-                    delegate: Rectangle {
-                        required property int index
-                        readonly property var plan: hub.aiTools[index]
-                        Layout.fillWidth: true
-                        implicitHeight: 44
-                        radius: Tok.r
-                        color: (hub.aiShown && plan && plan.id === hub.aiShown.id) ? Tok.accentWash : (aiMa.containsMouse ? hub.rowHover : "transparent")
-                        RowLayout {
-                            anchors.fill: parent; anchors.margins: Tok.s2; spacing: Tok.s3
-                            AiMark { width: plan && plan.with ? 28 : 18; height: 18; tool: plan ? plan.id : "claude"; also: (plan && plan.with) ? plan.with : "" }
-                            IndText { text: plan ? plan.name : ""; sz: Tok.tDense; Layout.fillWidth: true }
-                            IndText {
-                                text: plan ? (plan.unit === "left" ? (Number(plan.today).toFixed(0) + "%") : (plan.todayLabel || "")) : ""
-                                sz: Tok.tData; mono: true; color: Tok.ink2
+                Item {
+                    visible: aiTools.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: aiPlanCol.implicitHeight
+                    GlideHighlight { id: aiGlide; fill: hub.rowHover; rad: Tok.r; z: 0 }
+                    ColumnLayout {
+                        id: aiPlanCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                        spacing: Tok.s1
+                        z: 1
+                        Repeater {
+                            model: Math.min(4, aiTools.length)
+                            delegate: Rectangle {
+                                id: aiRow
+                                required property int index
+                                readonly property var plan: hub.aiTools[index]
+                                readonly property bool chosen: !!(hub.aiShown && plan && plan.id === hub.aiShown.id)
+                                Layout.fillWidth: true
+                                implicitHeight: 38
+                                radius: Tok.r
+                                color: chosen ? Tok.accentWash : "transparent"
+                                RowLayout {
+                                    anchors.fill: parent; anchors.margins: Tok.s2; spacing: Tok.s3
+                                    AiMark { width: plan && plan.with ? 28 : 18; height: 18; tool: plan ? plan.id : "claude"; also: (plan && plan.with) ? plan.with : "" }
+                                    IndText { text: plan ? plan.name : ""; sz: Tok.tDense; Layout.fillWidth: true }
+                                    IndText {
+                                        text: plan ? (plan.unit === "left" ? (Number(plan.today).toFixed(0) + "%") : (plan.todayLabel || "")) : ""
+                                        sz: Tok.tData; mono: true; color: Tok.ink2
+                                    }
+                                }
+                                MouseArea {
+                                    id: aiMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onEntered: if (!aiRow.chosen) aiGlide.track(aiRow)
+                                    onExited: aiGlide.leave(aiRow)
+                                    onClicked: if (plan) { aiGlide.reset(); hub.focusAi(plan.id) }
+                                }
                             }
                         }
-                        MouseArea { id: aiMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (plan) hub.focusAi(plan.id) }
                     }
                 }
                 IndText {
@@ -507,6 +639,8 @@ Item {
             // ---- Live Localhost Ports & Containers ----
             Group {
                 title: "Local ports & containers"
+                icon: "hub"
+                iconTint: Tok.seaTone
                 note: (hub.livePorts.length + hub.liveContainers.length) > 0
                     ? (hub.livePorts.length + " ports" + (hub.liveContainers.length ? " · " + hub.liveContainers.length + " containers" : ""))
                     : "idle"
@@ -521,10 +655,10 @@ Item {
                             id: portChip
                             required property var modelData
                             implicitHeight: 28
-                            implicitWidth: prRow.implicitWidth + 14
-                            radius: Tok.r
-                            color: prMa.containsMouse ? hub.rowHover : Tok.alpha(Tok.ink, Tok.light ? 0.035 : 0.05)
-                            border.width: 1; border.color: hub.groupRule
+                            implicitWidth: prRow.implicitWidth + 16
+                            radius: 14
+                            color: prMa.containsMouse ? Tok.surfHigh : Tok.podFill
+                            Behavior on color { ColorAnimation { duration: Tok.mFast } }
                             MouseArea {
                                 id: prMa; anchors.fill: parent; hoverEnabled: true
                                 cursorShape: portChip.modelData.url ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -536,10 +670,24 @@ Item {
                                 IndText { text: ":" + portChip.modelData.port; sz: Tok.tData; mono: true; color: Tok.accent; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                                 IndText { text: portChip.modelData.proc; sz: Tok.tData; color: Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
                                 Rectangle {
+                                    visible: !!portChip.modelData.url
+                                    width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter
+                                    color: ppMa.containsMouse ? Tok.primaryContainer : "transparent"
+                                    Text { anchors.centerIn: parent; text: "smartphone"; font.family: "Material Symbols Rounded"; font.pixelSize: 12; color: ppMa.containsMouse ? Tok.containerInk : Tok.seaTone }
+                                    MouseArea { id: ppMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.openPortOnPhone(portChip.modelData.port) }
+                                }
+                                Rectangle {
+                                    visible: !!portChip.modelData.url
+                                    width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter
+                                    color: ptMa.containsMouse ? Tok.primaryContainer : "transparent"
+                                    Text { anchors.centerIn: parent; text: "public"; font.family: "Material Symbols Rounded"; font.pixelSize: 12; color: ptMa.containsMouse ? Tok.containerInk : Tok.accent }
+                                    MouseArea { id: ptMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.tunnelPort(portChip.modelData.port) }
+                                }
+                                Rectangle {
                                     visible: portChip.modelData.own && portChip.modelData.pid > 0
                                     width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter
                                     color: pkMa.containsMouse ? Tok.critWash : "transparent"
-                                    Text { anchors.centerIn: parent; text: "close"; font.family: "Material Symbols Outlined"; font.pixelSize: 12; color: pkMa.containsMouse ? Tok.crit : Tok.ink3 }
+                                    Text { anchors.centerIn: parent; text: "close"; font.family: "Material Symbols Rounded"; font.pixelSize: 12; color: pkMa.containsMouse ? Tok.crit : Tok.ink3 }
                                     MouseArea { id: pkMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.killPort(portChip.modelData.pid) }
                                 }
                             }
@@ -551,18 +699,20 @@ Item {
                     model: hub.liveContainers.slice(0, 4)
                     delegate: Rectangle {
                         required property var modelData
-                        Layout.fillWidth: true; implicitHeight: 30; radius: Tok.r
-                        color: ctMa.containsMouse ? hub.rowHover : "transparent"
-                        MouseArea { id: ctMa; anchors.fill: parent; hoverEnabled: true }
+                        Layout.fillWidth: true; implicitHeight: 30; radius: Tok.rRow
+                        color: hub.logUnit === ("container:" + modelData.id) ? Tok.primaryContainer : (ctMa.containsMouse ? hub.rowHover : "transparent")
+                        Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                        MouseArea { id: ctMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.peekContainerLogs(modelData.id) }
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 8
-                            Text { text: "deployed_code"; font.family: "Material Symbols Outlined"; font.pixelSize: 15; color: Tok.accent }
+                            Text { text: "deployed_code"; font.family: "Material Symbols Rounded"; font.pixelSize: 15; color: Tok.accent }
                             IndText { text: modelData.name; sz: Tok.tData; font.weight: Font.Medium; Layout.fillWidth: true; elide: Text.ElideRight }
+                            IndText { visible: !!(modelData.cpu || modelData.mem); text: [modelData.cpu, modelData.mem].filter(function(x){return !!x}).join(" · "); sz: Tok.tLabel; mono: true; color: Tok.seaTone }
                             IndText { text: modelData.status; sz: Tok.tLabel; color: Tok.ink3; elide: Text.ElideRight }
                             Rectangle {
-                                implicitWidth: 22; implicitHeight: 22; radius: Tok.rSmall
+                                implicitWidth: 22; implicitHeight: 22; radius: 11
                                 color: csMa.containsMouse ? Tok.critWash : "transparent"
-                                Text { anchors.centerIn: parent; text: "stop_circle"; font.family: "Material Symbols Outlined"; font.pixelSize: 14; color: csMa.containsMouse ? Tok.crit : Tok.ink3 }
+                                Text { anchors.centerIn: parent; text: "stop_circle"; font.family: "Material Symbols Rounded"; font.pixelSize: 14; color: csMa.containsMouse ? Tok.crit : Tok.ink3 }
                                 MouseArea { id: csMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.stopContainer(modelData.id) }
                             }
                         }
@@ -578,9 +728,9 @@ Item {
                     }
                     Item { Layout.fillWidth: true }
                     Rectangle {
-                        implicitHeight: 24; implicitWidth: rpT.implicitWidth + 14; radius: Tok.rSmall
-                        color: rpMa.containsMouse ? hub.rowHover : hub.track
-                        IndText { id: rpT; anchors.centerIn: parent; text: "Rescan"; sz: Tok.tLabel; color: Tok.ink2 }
+                        implicitHeight: 24; implicitWidth: rpT.implicitWidth + 16; radius: 12
+                        color: rpMa.containsMouse ? Tok.primaryContainer : hub.track
+                        IndText { id: rpT; anchors.centerIn: parent; text: "Rescan"; sz: Tok.tLabel; color: rpMa.containsMouse ? Tok.containerInk : Tok.ink2; font.weight: Font.Medium }
                         MouseArea { id: rpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.refreshPorts() }
                     }
                 }
@@ -608,9 +758,8 @@ Item {
                             required property var modelData
                             readonly property bool ok: modelData.state === "active"
                             readonly property bool bad: modelData.state === "failed"
-                            implicitHeight: 24; implicitWidth: svRow.implicitWidth + 12; radius: Tok.rSmall
-                            color: hub.logUnit === modelData.unit ? Tok.accentWash : (svMa.containsMouse ? hub.rowHover : Tok.alpha(Tok.ink, Tok.light ? 0.03 : 0.05))
-                            border.width: 1; border.color: bad ? Tok.crit : (hub.logUnit === modelData.unit ? Tok.accent : hub.groupRule)
+                            implicitHeight: 24; implicitWidth: svRow.implicitWidth + 14; radius: 12
+                            color: hub.logUnit === modelData.unit ? Tok.primaryContainer : (bad ? Tok.critWash : (svMa.containsMouse ? hub.rowHover : Tok.podFill))
                             MouseArea {
                                 id: svMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: hub.peekLogs(svcChip.modelData.unit, svcChip.modelData.scope)
@@ -618,12 +767,12 @@ Item {
                             Row {
                                 id: svRow; anchors.centerIn: parent; spacing: 5
                                 Rectangle { width: 6; height: 6; radius: 3; anchors.verticalCenter: parent.verticalCenter; color: svcChip.ok ? Tok.ok : (svcChip.bad ? Tok.crit : Tok.ink3) }
-                                IndText { text: svcChip.modelData.label; sz: Tok.tLabel; color: Tok.ink; anchors.verticalCenter: parent.verticalCenter }
+                                IndText { text: svcChip.modelData.label; sz: Tok.tLabel; color: hub.logUnit === modelData.unit ? Tok.containerInk : Tok.ink; anchors.verticalCenter: parent.verticalCenter }
                                 Rectangle {
                                     visible: svcChip.modelData.scope === "user" && !svcChip.ok
                                     width: 16; height: 16; radius: 8; anchors.verticalCenter: parent.verticalCenter
-                                    color: srMa.containsMouse ? Tok.accentWash : "transparent"
-                                    Text { anchors.centerIn: parent; text: "refresh"; font.family: "Material Symbols Outlined"; font.pixelSize: 12; color: Tok.accent }
+                                    color: srMa.containsMouse ? Tok.primaryContainer : "transparent"
+                                    Text { anchors.centerIn: parent; text: "refresh"; font.family: "Material Symbols Rounded"; font.pixelSize: 12; color: Tok.accent }
                                     MouseArea { id: srMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.restartSvc(svcChip.modelData.unit, svcChip.modelData.scope) }
                                 }
                             }
@@ -632,14 +781,93 @@ Item {
                 }
                 Rectangle {
                     visible: hub.logUnit !== ""
-                    Layout.fillWidth: true; implicitHeight: 88; radius: Tok.rSmall
-                    color: Tok.sunken; border.width: 1; border.color: hub.groupRule; clip: true
+                    Layout.fillWidth: true; implicitHeight: 88; radius: Tok.rRow
+                    color: Tok.podFill; clip: true
                     Flickable {
-                        anchors.fill: parent; anchors.margins: 6
+                        anchors.fill: parent; anchors.margins: 8
                         contentWidth: width; contentHeight: logOut.implicitHeight; clip: true
                         Text { id: logOut; width: parent.width; text: hub.logText; color: Tok.ink2; font.family: Tok.mono; font.pixelSize: 10; wrapMode: Text.WrapAnywhere }
                     }
                 }
+
+                // ---- 9.0 Local Git Project Launchpad ----
+                Rectangle { visible: hub.localProjects.length > 0; Layout.fillWidth: true; implicitHeight: 1; color: hub.groupRule }
+                RowLayout {
+                    visible: hub.localProjects.length > 0
+                    Layout.fillWidth: true
+                    IndText { text: "Local Projects"; sz: Tok.tLabel; color: Tok.ink3; font.weight: Font.DemiBold }
+                    Item { Layout.fillWidth: true }
+                    IndText { text: "LAN " + hub.lanIp; sz: Tok.tLabel; mono: true; color: Tok.ink3 }
+                }
+                Item {
+                    visible: hub.localProjects.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: pjCol.implicitHeight
+                    GlideHighlight { id: pjGlide; fill: hub.rowHover; rad: Tok.rRow; z: 0 }
+                    ColumnLayout {
+                        id: pjCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top }
+                        spacing: Tok.s1
+                        z: 1
+                        Repeater {
+                            model: hub.localProjects.slice(0, 5)
+                            delegate: Rectangle {
+                                id: pjRow
+                                required property var modelData
+                                readonly property bool chosen: hub.diffRepo === modelData.path
+                                Layout.fillWidth: true; implicitHeight: 32; radius: Tok.rRow
+                                color: chosen ? Tok.primaryContainer : "transparent"
+                                MouseArea {
+                                    id: pjMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onEntered: if (!pjRow.chosen) pjGlide.track(pjRow)
+                                    onExited: pjGlide.leave(pjRow)
+                                    onClicked: { pjGlide.reset(); hub.peekDiff(pjRow.modelData.path) }
+                                }
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 8
+                                    Text { text: "folder_code"; font.family: "Material Symbols Rounded"; font.pixelSize: 15; color: Tok.accent }
+                                    IndText { text: modelData.name; sz: Tok.tData; font.weight: Font.Medium; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    IndText { text: modelData.branch + (modelData.dirty > 0 ? (" · " + modelData.dirty + "*") : ""); sz: Tok.tLabel; mono: true; color: modelData.dirty > 0 ? Tok.warn : Tok.ink3 }
+                                    Rectangle {
+                                        implicitWidth: 22; implicitHeight: 22; radius: 11
+                                        color: ktMa.containsMouse ? Tok.primaryContainer : "transparent"
+                                        Text { anchors.centerIn: parent; text: "terminal"; font.family: "Material Symbols Rounded"; font.pixelSize: 13; color: Tok.ink2 }
+                                        MouseArea { id: ktMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["kitty", "--directory", pjRow.modelData.path]) }
+                                    }
+                                    Rectangle {
+                                        implicitWidth: 22; implicitHeight: 22; radius: 11
+                                        color: fmMa.containsMouse ? Tok.primaryContainer : "transparent"
+                                        Text { anchors.centerIn: parent; text: "folder_open"; font.family: "Material Symbols Rounded"; font.pixelSize: 13; color: Tok.ink2 }
+                                        MouseArea { id: fmMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["sh", Qt.resolvedUrl("sea-files-launch.sh").toString().replace("file://", ""), pjRow.modelData.path]) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: hub.diffRepo !== ""
+                    Layout.fillWidth: true; implicitHeight: 82; radius: Tok.rRow
+                    color: Tok.podFill; clip: true
+                    Flickable {
+                        anchors.fill: parent; anchors.margins: 8
+                        contentWidth: width; contentHeight: diffOut.implicitHeight; clip: true
+                        Text { id: diffOut; width: parent.width; text: hub.diffText; color: Tok.ink2; font.family: Tok.mono; font.pixelSize: 10; wrapMode: Text.WrapAnywhere }
+                    }
+                }
+            }
+                }
+            }
+
+            // Subtle scroll indicator when right column overflows
+            Rectangle {
+                visible: rightFlick.contentHeight > rightFlick.height + 2
+                anchors { right: parent.right; rightMargin: -6 }
+                width: 3; radius: 1.5
+                y: rightFlick.contentHeight > 0 ? (rightFlick.contentY / rightFlick.contentHeight) * rightFlick.height : 0
+                height: rightFlick.contentHeight > 0 ? Math.max(24, (rightFlick.height / rightFlick.contentHeight) * rightFlick.height) : 0
+                color: Tok.alpha(Tok.ink, rightFlick.moving ? 0.34 : 0.14)
+                Behavior on color { ColorAnimation { duration: Tok.mFast } }
             }
         }
     }

@@ -22,7 +22,7 @@ hl.bind(mod .. " + T",         hl.dsp.exec_cmd(term),                           
 hl.bind(mod .. " + Q",         hl.dsp.window.close(),                                          { description = "Close window" })
 hl.bind("CTRL + Space",        hl.dsp.exec_cmd(menu),                                          { description = "App launcher" })
 hl.bind(mod .. " + Space",     hl.dsp.exec_cmd(menu),                                          { description = "App launcher" })
-hl.bind(mod .. " + E",         hl.dsp.exec_cmd("sh -c '\"$HOME/.config/quickshell/sea-shell/sea-files-launch.sh\" \"$HOME\"'"), { description = "File manager (Files)" })
+hl.bind(mod .. " + E",         hl.dsp.exec_cmd("sh -c '\"$HOME/.config/quickshell/sea-shell/sea-files-launch.sh\" --new-window \"$HOME\"'"), { description = "File manager (Files)" })
 hl.bind(mod .. " + B",         hl.dsp.exec_cmd(browser),                                       { description = "Browser" })
 hl.bind(mod .. " + A",         hl.dsp.exec_cmd(browser),                                       { description = "Browser" })
 hl.bind(mod .. " + S",         hl.dsp.exec_cmd(settings),                                      { description = "Control center" })
@@ -53,12 +53,12 @@ for _, key in ipairs({ "ALT + code:64", "ALT + SHIFT + Alt_L", "ALT + Alt_R", "A
     hl.bind(key, hl.dsp.global("sea-shell:switcher-commit"), { release = true, transparent = true, non_consuming = true })
 end
 
--- ---------------- global menu ----------------
--- The focused window's own menu bar, drawn in the bar. Opens at the first menu; arrows walk
--- it, "/" searches it, Escape backs out one level at a time. Shows nothing for a window that
--- exports no menu bar, which is most terminals and any Electron app with an HTML titlebar.
-hl.bind(mod .. " + M",         hl.dsp.exec_cmd("qs -c sea-shell ipc call menu open"),   { description = "Global menu" })
-hl.bind(mod .. " + SHIFT + M", hl.dsp.exec_cmd("qs -c sea-shell ipc call menu search"), { description = "Search the window's menus" })
+-- ---------------- app menu ----------------
+-- Super+/ is the default path: command-search HUD (one-shot menu read, no bar takeover).
+-- Super+M / Super+Shift+M only matter when "Show global menu in the bar" is enabled —
+-- most apps (Electron, terminals, games) export no menu strip.
+hl.bind(mod .. " + M",         hl.dsp.exec_cmd("qs -c sea-shell ipc call menu open"),   { description = "Global menu (bar strip, if enabled)" })
+hl.bind(mod .. " + SHIFT + M", hl.dsp.exec_cmd("qs -c sea-shell ipc call menu search"), { description = "Search bar global menu (if enabled)" })
 
 -- ---------------- window management ----------------
 hl.bind(mod .. " + F",         hl.dsp.window.fullscreen({ mode = "maximized",  action = "toggle" }), { description = "Maximize" })
@@ -140,7 +140,7 @@ hl.bind(mod .. " + period", hl.dsp.exec_cmd("qs -c sea-shell ipc call clipboard 
 hl.bind(mod .. " + ALT + N", hl.dsp.exec_cmd("qs -c sea-shell ipc call notes toggle"), { description = "Scratchpad notes" })
 hl.bind(mod .. " + ALT + C", hl.dsp.exec_cmd("qs -c sea-shell ipc call colors toggle"), { description = "Color studio" })
 hl.bind(mod .. " + ALT + S", hl.dsp.exec_cmd("qs -c sea-shell ipc call dropzone toggle"), { description = "Drop shelf & QR share" })
-hl.bind(mod .. " + ALT + L", hl.dsp.exec_cmd("qs -c sea-shell ipc call sessions toggle"), { description = "Workspace sessions" })
+hl.bind(mod .. " + ALT + U", hl.dsp.exec_cmd("qs -c sea-shell ipc call sessions toggle"), { description = "Workspace sessions" })
 hl.bind(mod .. " + ALT + R", hl.dsp.exec_cmd("qs -c sea-shell ipc call ruler toggle"), { description = "Screen ruler" })
 hl.bind(mod .. " + SHIFT + T", hl.dsp.exec_cmd("qs -c sea-shell ipc call translate ocr"), { description = "OCR & translate region" })
 hl.bind(mod .. " + ALT + P", hl.dsp.exec_cmd("sh ~/.config/quickshell/sea-shell/sea-win-layout.sh pip"), { description = "Toggle Picture-in-Picture" })
@@ -171,6 +171,30 @@ hl.bind(mod .. " + CTRL + 0",    hl.dsp.exec_cmd("qs -c sea-shell ipc call zoom 
 
 
 hl.bind("SUPER + ALT + W", hl.dsp.exec_cmd("qs -c sea-shell ipc call widgets toggle"), { description = "Widget drawer" })
+hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("sh ~/.config/quickshell/sea-shell/sea-phone.sh --mirror"), { description = "Mirror phone screen (sea-phone)" })
+
+-- ---------------- sea-shell 9.0 ----------------
+hl.bind(mod .. " + SHIFT + Space", hl.dsp.exec_cmd("qs -c sea-shell ipc call lens toggle"),       { description = "Sea Lens selection actions" })
+hl.bind(mod .. " + ALT + O",       hl.dsp.exec_cmd("qs -c sea-shell ipc call porthole pin"),      { description = "Pin live window Porthole" })
+hl.bind(mod .. " + ALT + T",       hl.dsp.exec_cmd("qs -c sea-shell ipc call tidemarks toggle"),  { description = "Tide Marks activity timeline" })
+hl.bind(mod .. " + ALT + G",       hl.dsp.exec_cmd("qs -c sea-shell ipc call tiling toggle"),     { description = "Smart tiling recipes HUD" })
+hl.bind(mod .. " + ALT + X",       hl.dsp.exec_cmd("qs -c sea-shell ipc call radial toggle"),     { description = "Game radial wheel" })
+hl.bind(mod .. " + ALT + V",       hl.dsp.exec_cmd("qs -c sea-shell ipc call replaytrim open"),   { description = "Instant replay clip trimmer" })
+hl.bind(mod .. " + ALT + Z",       hl.dsp.exec_cmd("qs -c sea-shell ipc call snap toggle"),       { description = "Interactive Snap Zones" })
+hl.bind(mod .. " + slash",         hl.dsp.exec_cmd("qs -c sea-shell ipc call appmenuhud toggle"), { description = "App Menu Command Search" })
+hl.bind(mod .. " + ALT + H",       hl.dsp.exec_cmd("qs -c sea-shell ipc call gamehud toggle"),    { description = "In-Game Mini HUD" })
+hl.bind(mod .. " + ALT + D",       hl.dsp.exec_cmd("qs -c sea-shell ipc call focusreef toggle"),  { description = "Focus Reef Pomodoro timer" })
+hl.bind(mod .. " + SHIFT + P",     hl.dsp.exec_cmd("qs -c sea-shell ipc call privacy toggle"),    { description = "Toggle Screen-Share Privacy Guard" })
+hl.bind(mod .. " + ALT + Y",       hl.dsp.exec_cmd("qs -c sea-shell ipc call vinyl toggle"),      { description = "Spinning Vinyl Deck" })
+hl.bind(mod .. " + ALT + B",       hl.dsp.exec_cmd("qs -c sea-shell ipc call standby toggle"),    { description = "StandBy Desk-Clock Mode" })
+hl.bind(mod .. " + ALT + A",       hl.dsp.exec_cmd("qs -c sea-shell ipc call arcade toggle"),     { description = "Sea Micro-Arcade" })
+hl.bind(mod .. " + ALT + K",       hl.dsp.exec_cmd("qs -c sea-shell ipc call companion toggle"),    { description = "Toggle Desktop Sea Companion" })
+hl.bind(mod .. " + ALT + E",       hl.dsp.exec_cmd("qs -c sea-shell ipc call weatherlayer toggle"), { description = "Toggle Live Weather Layer" })
+hl.bind(mod .. " + ALT + I",       hl.dsp.exec_cmd("qs -c sea-shell ipc call lyricspill toggle"),   { description = "Toggle Floating Desktop Lyrics" })
+hl.bind(mod .. " + ALT + J",       hl.dsp.exec_cmd("qs -c sea-shell ipc call concert toggle"),      { description = "Concert Immersion Visualizer" })
+hl.bind(mod .. " + ALT + Q",       hl.dsp.exec_cmd("qs -c sea-shell ipc call musicstudio toggle"),  { description = "Music Studio (Soundscapes · EQ · Journal)" })
+hl.bind(mod .. " + SHIFT + I",     hl.dsp.exec_cmd("qs -c sea-shell ipc call navigator toggle"),    { description = "Navigator AI Sidebar" })
+
 
 
 

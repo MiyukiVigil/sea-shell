@@ -96,8 +96,8 @@ ColumnLayout {
                 Sym { text: "content_paste"; sz: 18; color: Tok.ink2; Layout.alignment: Qt.AlignVCenter }
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                    Text { text: "Saved clipboard items"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
-                    Text { text: (root.privInfo.clipCount || 0) + " items stored in cliphist"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: "Saved clipboard items"; color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans }
+                    Text { Layout.fillWidth: true; elide: Text.ElideRight; text: (root.privInfo.clipCount || 0) + " items stored in cliphist"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
                 }
                 Chip {
                     Layout.alignment: Qt.AlignVCenter

@@ -1,5 +1,6 @@
 // Settings → Audio. Built the first time it is opened; see PageLoader in settings.qml.
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Pipewire
 import QtQuick
 import QtQuick.Layouts
@@ -163,4 +164,61 @@ ColumnLayout {
         visible: audioPage.appRows.length > 0
         text: "Click the output name beside an app to send just that app somewhere else."
         color: theme.faint; font.pixelSize: 11; font.family: Tok.sans }
+
+    // ---- Coastal UI Soundscapes & Tactile SFX Pack ----
+    Section { title: "UI Sound Effects"; icon: "music_note" }
+    property string sfxPack: "off"
+    property real   sfxVol: 0.55
+    readonly property string sfxScript: Qt.resolvedUrl("sea-sfx.py").toString().replace("file://", "")
+    FileView {
+        path: Quickshell.env("HOME") + "/.config/sea-shell/sfx.json"
+        watchChanges: true; printErrors: false
+        function apply() {
+            try {
+                var j = JSON.parse(text() || "{}");
+                audioPage.sfxPack = "" + (j.pack || "off");
+                if (j.volume !== undefined) audioPage.sfxVol = Math.max(0, Math.min(1, Number(j.volume)));
+            } catch (e) {}
+        }
+        Component.onCompleted: apply()
+        onLoaded: apply()
+        onFileChanged: reload()
+    }
+    Flow {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 6
+        Repeater {
+            model: [
+                { id: "off",        l: "Off",           i: "volume_off" },
+                { id: "coastal",    l: "Coastal",       i: "water_drop" },
+                { id: "retro",      l: "Retro Console", i: "sports_esports" },
+                { id: "mechanical", l: "Mechanical",    i: "keyboard" }
+            ]
+            delegate: Chip {
+                required property var modelData
+                label: modelData.l; icon: modelData.i
+                on: audioPage.sfxPack === modelData.id
+                onPicked: {
+                    audioPage.sfxPack = modelData.id;
+                    Quickshell.execDetached(["python3", audioPage.sfxScript, "set", modelData.id, String(audioPage.sfxVol)]);
+                }
+            }
+        }
+    }
+    RowLayout {
+        visible: audioPage.sfxPack !== "off"
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 12
+        Text { text: "SFX Volume"; color: theme.sub; font.pixelSize: 12; font.family: Tok.sans }
+        Slider {
+            fill: theme.iris; value: audioPage.sfxVol
+            onMoved: (v) => {
+                audioPage.sfxVol = v;
+                Quickshell.execDetached(["python3", audioPage.sfxScript, "set", audioPage.sfxPack, v.toFixed(2)]);
+            }
+        }
+        Text { text: Math.round(audioPage.sfxVol * 100) + "%"; color: theme.sub; font.pixelSize: 12; font.family: Tok.sans; Layout.minimumWidth: 38; horizontalAlignment: Text.AlignRight }
+        IndBtn {
+            text: "Test"; rank: "secondary"
+            onActivated: Quickshell.execDetached(["python3", audioPage.sfxScript, "play", "complete", "--pack", audioPage.sfxPack, "--volume", audioPage.sfxVol.toFixed(2)])
+        }
+    }
 }

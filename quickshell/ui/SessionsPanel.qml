@@ -1,4 +1,4 @@
-// sea-shell — Workspace App Sessions (Super+Alt+L).
+// sea-shell — Workspace App Sessions (Super+Alt+U).
 // Snapshot currently open Hyprland apps + workspace assignments as named bundles
 // and relaunch an entire workspace setup in one click.
 import QtQuick
@@ -91,6 +91,7 @@ Scope {
                 border.color: Tok.ruleHard
                 scale: win.ui * (ready ? 1.0 : 0.97)
                 opacity: ready ? 1.0 : 0.0
+                layer.enabled: opacity > 0 && opacity < 1
                 property bool ready: false
                 Component.onCompleted: { ready = true; nameIn.forceActiveFocus() }
                 Behavior on opacity { NumberAnimation { duration: Tok.mFast; easing.type: Tok.mEase } }

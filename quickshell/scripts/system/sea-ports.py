@@ -82,20 +82,77 @@ def list_containers():
         )
         if res.returncode != 0:
             return []
+        stats_map = {}
+        try:
+            st = subprocess.run(
+                [engine, "stats", "--no-stream", "--format", "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}"],
+                capture_output=True, text=True, timeout=2.5,
+            )
+            if st.returncode == 0:
+                for sln in st.stdout.splitlines():
+                    sp = sln.split("\t")
+                    if len(sp) >= 3:
+                        stats_map[sp[0][:12]] = (sp[1].strip(), sp[2].split("/")[0].strip())
+        except Exception:
+            pass
         rows = []
         for ln in res.stdout.splitlines():
             p = ln.split("\t")
             if len(p) >= 4:
-                rows.append({"id": p[0], "name": p[1], "image": p[2], "status": p[3], "engine": os.path.basename(engine)})
+                cpu, mem = stats_map.get(p[0][:12], ("", ""))
+                rows.append({
+                    "id": p[0], "name": p[1], "image": p[2], "status": p[3],
+                    "engine": os.path.basename(engine), "cpu": cpu, "mem": mem,
+                })
         return rows[:8]
     except Exception:
         return []
+
+
+def container_logs(cid: str) -> dict:
+    engine = shutil.which("docker") or shutil.which("podman")
+    if not engine:
+        return {"ok": False, "error": "no container engine"}
+    try:
+        r = subprocess.run([engine, "logs", "--tail", "40", cid], capture_output=True, text=True, timeout=3)
+        txt = (r.stdout + "\n" + r.stderr).strip()
+        return {"ok": True, "id": cid, "lines": txt[-4000:] or "(no log output)"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def main():
     args = sys.argv[1:]
     if not args or args[0] == "list":
         print(json.dumps({"ok": True, "ports": list_ports(), "containers": list_containers()}))
+        return 0
+    if args[0] == "container-logs" and len(args) >= 2:
+        print(json.dumps(container_logs(args[1])))
+        return 0
+    if args[0] == "tunnel" and len(args) >= 2:
+        port = args[1]
+        cf = shutil.which("cloudflared")
+        if cf:
+            subprocess.Popen(
+                ["sh", "-c", f"cloudflared tunnel --url http://localhost:{port} 2>&1 | grep -m1 -oE 'https://[a-z0-9-]+\\.trycloudflare\\.com' | tee >(wl-copy) | xargs -I{{}} notify-send 'DevHub Tunnel' 'Public URL copied: {{}}'"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            print(json.dumps({"ok": True, "mode": "cloudflared"}))
+            return 0
+        # Fallback: copy LAN URL + notify
+        import socket
+        ip = "127.0.0.1"
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("1.1.1.1", 80))
+            ip = s.getsockname()[0]
+            s.close()
+        except Exception:
+            pass
+        url = f"http://{ip}:{port}"
+        subprocess.Popen(["sh", "-c", f"printf %s '{url}' | wl-copy && notify-send 'DevHub LAN URL' 'Copied {url} (install cloudflared for public tunnel)'"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(json.dumps({"ok": True, "mode": "lan", "url": url}))
         return 0
     if args[0] == "kill" and len(args) >= 2:
         try:

@@ -22,6 +22,8 @@ PanelWindow {
     // where the desktop's field starts and ends, so a drop lands where the desktop will draw it
     property int insetTop: 0
     property int insetBottom: 0
+    // Live copy of desktop.json objectAware — the arrange chip flips it via sea-desktop.py.
+    property bool objectAware: true
     signal requested(bool open)
     signal settingsRequested()
     property real pull: 0
@@ -142,7 +144,7 @@ PanelWindow {
         property real shown: drawer.reveal * (drawer.carrying || drawer.tucked ? 0 : 1)
         Behavior on shown { enabled: drawer.opened; NumberAnimation { duration: Tok.mBase; easing.type: Easing.OutCubic } }
         y: drawer.height + 12 - (height + 30 * drawer.ui) * shown
-        radius: 24 * drawer.ui; color: Tok.bg; border.width: 1; border.color: Tok.alpha(Tok.ink, 0.075)
+        radius: 28 * drawer.ui; color: Tok.bg; border.width: 1; border.color: Tok.alpha(Tok.ink, 0.075)
         enabled: drawer.opened
         MouseArea { anchors.fill: parent }
         ColumnLayout {
@@ -186,6 +188,18 @@ PanelWindow {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                // Object awareness: keep widgets off wallpaper subjects. Same flag as
+                // Settings → Wallpaper / Appearance → Wallpaper.
+                Rectangle {
+                    implicitWidth: awareRow.implicitWidth + 24 * drawer.ui; implicitHeight: 32 * drawer.ui; radius: height / 2
+                    color: drawer.objectAware ? Tok.accent : (awareMa.containsMouse ? Tok.alpha(Tok.ink, 0.11) : Tok.alpha(Tok.ink, 0.055))
+                    Row { id: awareRow; anchors.centerIn: parent; spacing: 5 * drawer.ui
+                        Text { text: "visibility"; font.family: "Material Symbols Rounded"; font.pixelSize: 16 * drawer.ui
+                            color: drawer.objectAware ? Tok.accentInk : Tok.ink2; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "Object aware"; color: drawer.objectAware ? Tok.accentInk : Tok.ink; font.family: Tok.sans; font.pixelSize: 12 * drawer.ui; anchors.verticalCenter: parent.verticalCenter } }
+                    MouseArea { id: awareMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: Quickshell.execDetached(["python3", Qt.resolvedUrl("sea-desktop.py").toString().replace("file://", ""),
+                            "--aware", drawer.objectAware ? "off" : "on"]) } }
                 // Lays every unpinned widget out as one aligned block in the calmest part of
                 // the wallpaper (sea-desktop.py --tidy). Pinned ones stay where you put them.
                 Rectangle { implicitWidth: tidyRow.implicitWidth + 24 * drawer.ui; implicitHeight: 32 * drawer.ui; radius: height / 2; color: tidyMa.containsMouse ? Tok.alpha(Tok.ink, 0.11) : Tok.alpha(Tok.ink, 0.055)
@@ -233,7 +247,7 @@ PanelWindow {
                                     photoList: drawer.tab === "photo" && tile.modelData.src === "wallpapers" ? stills.list : []
                                     active: drawer.opened && !drawer.carrying
                                 }
-                                Rectangle { anchors.fill: parent; radius: 10 * drawer.ui; color: "transparent"
+                                Rectangle { anchors.fill: parent; radius: Math.min(34, 26) * tile.k; color: "transparent"
                                     border.width: grab.containsMouse ? 2 : 0; border.color: Tok.accent }
                                 MouseArea {
                                     id: grab
@@ -260,19 +274,23 @@ PanelWindow {
         }
     }
 
-    Widget {
-        id: ghost
-        visible: drawer.carrying
-        readonly property var fp: drawer.carried ? drawer.footprints[drawer.carried.size] : drawer.footprints.small
-        width: fp.w * drawer.width; height: fp.h * drawer.fieldH
-        x: drawer.carryAt.x - width / 2; y: drawer.carryAt.y - height / 2
-        kind: drawer.carried ? drawer.carried.kind : "clock"
-        size: drawer.carried ? drawer.carried.size.charAt(0) : "s"
-        face: drawer.carried && drawer.carried.face ? drawer.carried.face : "dial"
-        photoDir: drawer.photoDirOf(drawer.carried ? drawer.carried.src : "")
-        photoList: drawer.carried && drawer.carried.src === "wallpapers" ? stills.list : []
-        opacity: drawer.overCancel ? 0.4 : 0.92
+    Loader {
         active: drawer.carrying
+        sourceComponent: Component {
+            Widget {
+                id: ghost
+                readonly property var fp: drawer.carried ? drawer.footprints[drawer.carried.size] : drawer.footprints.small
+                width: fp.w * drawer.width; height: fp.h * drawer.fieldH
+                x: drawer.carryAt.x - width / 2; y: drawer.carryAt.y - height / 2
+                kind: drawer.carried ? drawer.carried.kind : "clock"
+                size: drawer.carried ? drawer.carried.size.charAt(0) : "s"
+                face: drawer.carried && drawer.carried.face ? drawer.carried.face : "dial"
+                photoDir: drawer.photoDirOf(drawer.carried ? drawer.carried.src : "")
+                photoList: drawer.carried && drawer.carried.src === "wallpapers" ? stills.list : []
+                opacity: drawer.overCancel ? 0.4 : 0.92
+                active: drawer.carrying
+            }
+        }
     }
 
     // the tray, tucked away: one pill to bring it back

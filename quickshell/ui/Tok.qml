@@ -148,6 +148,22 @@ Singleton {
     readonly property color raised:  tok.light ? Qt.hsla(tok._h, 0.10 * tok._sm, 1.000, 1) : Qt.hsla(tok._h, 0.12 * tok._sm, 0.136, 1)
     readonly property color sunken:  tok.light ? Qt.hsla(tok._h, 0.08 * tok._sm, 0.898, 1) : Qt.hsla(tok._h, 0.16 * tok._sm, 0.046, 1)
 
+    // ---------------- Tok v2: Material You × sea-shell tonal roles ----------------
+    readonly property color surfLow:  tok.light ? Qt.hsla(tok._h, 0.14 * tok._sm, 0.916, 1) : Qt.hsla(tok._h, 0.16 * tok._sm, 0.080, 1)
+    readonly property color surfHigh: tok.light ? Qt.hsla(tok._h, 0.12 * tok._sm, 0.992, 1) : Qt.hsla(tok._h, 0.14 * tok._sm, 0.156, 1)
+    readonly property color primaryContainer: tok.light ? Qt.hsla(tok._h, 0.42 * tok._sm, 0.895, 1) : Qt.hsla(tok._h, 0.36 * tok._sm, 0.195, 1)
+    readonly property color containerInk:     tok.light ? Qt.hsla(tok._h, 0.48 * tok._sm, 0.160, 1) : Qt.hsla(tok._h, 0.35 * tok._sm, 0.930, 1)
+    // Sea-shell coastal harmony companion tone (tertiary shift along the hue wheel)
+    readonly property real  _seaH:   (tok._h > 0.44 && tok._h < 0.62) ? ((tok._h + 0.09) % 1) : ((tok._h + 0.075) % 1)
+    readonly property color seaTone: tok.light ? Qt.hsla(tok._seaH, 0.48 * tok._sm, 0.38, 1) : Qt.hsla(tok._seaH, 0.52 * tok._sm, 0.66, 1)
+    readonly property color seaWash: tok.light ? Qt.hsla(tok._seaH, 0.40 * tok._sm, 0.88, 1) : Qt.hsla(tok._seaH, 0.34 * tok._sm, 0.215, 1)
+    // Translucent tonal fills that read cleanly on glass, frosted, and solid surfaces alike
+    readonly property color pillBg:   Qt.rgba(tok.accent.r, tok.accent.g, tok.accent.b, tok.light ? 0.13 : 0.19)
+    readonly property color wellFill: Qt.rgba(tok.ink.r, tok.ink.g, tok.ink.b, tok.light ? 0.055 : 0.065)
+    readonly property color podFill:  Qt.rgba(tok.surfHigh.r, tok.surfHigh.g, tok.surfHigh.b, tok.light ? 0.72 : 0.62)
+    readonly property color track:    Qt.rgba(tok.ink.r, tok.ink.g, tok.ink.b, tok.light ? 0.11 : 0.15)
+    readonly property color hairline: Qt.rgba(tok.ink.r, tok.ink.g, tok.ink.b, tok.light ? 0.075 : 0.095)
+
     // ---------------- ink (three steps) ----------------
     readonly property color ink:  tok.light ? Qt.hsla(tok._h, 0.16 * tok._sm, 0.090, 1) : Qt.hsla(tok._h, 0.08 * tok._sm, 0.912, 1)
     readonly property color ink2: tok.light ? Qt.hsla(tok._h, 0.12 * tok._sm, 0.310, 1) : Qt.hsla(tok._h, 0.08 * tok._sm, 0.680, 1)
@@ -177,6 +193,10 @@ Singleton {
     readonly property real rSmall: Math.max(2, Math.min(8,  tok.radiusCfg * 0.28))  // chips, checkboxes, knobs
     readonly property real r:      Math.max(2, Math.min(14, tok.radiusCfg * 0.5))   // buttons, inputs, rows
     readonly property real rCard:  Math.max(2, Math.min(30, tok.radiusCfg))         // panels, windows, the bar
+    // Concentric dropdown & expressive widget radii
+    readonly property real rDrop:  Math.max(14, Math.min(28, tok.radiusCfg + 8))    // bar dropdown outer cards
+    readonly property real rPod:   Math.max(10, Math.min(20, tok.radiusCfg + 2))    // nested tonal pods
+    readonly property real rRow:   Math.max(8,  Math.min(16, tok.radiusCfg * 0.9))  // dropdown rows & tiles
     // space scale — 4 8 12 16 24 32 48, nothing between
     readonly property int s1: 4
     readonly property int s2: 8

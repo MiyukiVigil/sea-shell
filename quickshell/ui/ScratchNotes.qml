@@ -159,17 +159,16 @@ Scope {
                 MouseArea { anchors.fill: parent; onClicked: root.close() }
             }
 
-            Rectangle {
+            Glass {
                 id: card
+                sheet: true
                 anchors.centerIn: parent
                 width: Math.min(720, (win.width / win.ui) - 48)
                 height: Math.min(540, (win.height / win.ui) - 64)
-                radius: Tok.rCard
-                color: Tok.bg
-                border.width: 1
-                border.color: Tok.ruleHard
+                radius: Tok.rDrop
                 scale: win.ui * (ready ? 1.0 : 0.97)
                 opacity: ready ? 1.0 : 0.0
+                layer.enabled: opacity > 0 && opacity < 1
                 property bool ready: false
                 Component.onCompleted: { ready = true; editor.forceActiveFocus() }
                 Behavior on opacity { NumberAnimation { duration: Tok.mFast; easing.type: Tok.mEase } }
@@ -185,26 +184,29 @@ Scope {
                     // ---- Header: title + note tabs + actions ----
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 6
-                        Sym { text: "edit_note"; sz: 19; color: Tok.accent }
-                        Text { text: "Notes"; color: Tok.ink; font.pixelSize: 16; font.family: Tok.sans; font.weight: Font.DemiBold }
+                        spacing: 8
+                        Rectangle {
+                            width: 30; height: 30; radius: 10; color: Tok.primaryContainer
+                            Sym { anchors.centerIn: parent; text: "edit_note"; sz: 17; color: Tok.containerInk }
+                        }
+                        Text { text: "Notes"; color: Tok.ink; font.pixelSize: 16; font.family: Tok.sans; font.weight: Font.Bold }
 
                         Row {
-                            Layout.leftMargin: 6
-                            spacing: 4
+                            Layout.leftMargin: 4
+                            spacing: 5
                             Repeater {
                                 model: root.notes
                                 delegate: Rectangle {
                                     required property var modelData
                                     required property int index
                                     readonly property bool cur: index === root.currentIdx
-                                    implicitHeight: 26; implicitWidth: ntLbl.implicitWidth + 18; radius: Tok.r
-                                    color: cur ? Tok.alpha(Tok.accent, 0.18) : (ntMa.containsMouse ? Tok.raised : Tok.surface)
-                                    border.width: 1; border.color: cur ? Tok.alpha(Tok.accent, 0.6) : Tok.rule
+                                    implicitHeight: 28; implicitWidth: ntLbl.implicitWidth + 20; radius: 14
+                                    color: cur ? Tok.primaryContainer : (ntMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                                    Behavior on color { ColorAnimation { duration: Tok.mFast } }
                                     Text {
                                         id: ntLbl; anchors.centerIn: parent; text: modelData.name
-                                        color: cur ? Tok.ink : Tok.ink2
-                                        font.pixelSize: 12; font.family: Tok.sans; font.weight: cur ? Font.DemiBold : Font.Normal
+                                        color: cur ? Tok.containerInk : Tok.ink2
+                                        font.pixelSize: 12; font.family: Tok.sans; font.weight: cur ? Font.DemiBold : Font.Medium
                                     }
                                     MouseArea {
                                         id: ntMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -213,10 +215,9 @@ Scope {
                                 }
                             }
                             Rectangle {
-                                implicitHeight: 26; implicitWidth: 26; radius: Tok.r
-                                color: addMa.containsMouse ? Tok.raised : Tok.surface
-                                border.width: 1; border.color: Tok.rule
-                                Sym { anchors.centerIn: parent; text: "add"; sz: 15; color: Tok.ink2 }
+                                implicitHeight: 28; implicitWidth: 28; radius: 14
+                                color: addMa.containsMouse ? Tok.primaryContainer : Tok.wellFill
+                                Sym { anchors.centerIn: parent; text: "add"; sz: 16; color: addMa.containsMouse ? Tok.containerInk : Tok.ink2 }
                                 MouseArea {
                                     id: addMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: { root.addingNote = !root.addingNote; if (root.addingNote) newIn.forceActiveFocus() }
@@ -227,10 +228,9 @@ Scope {
                         Item { Layout.fillWidth: true }
 
                         Rectangle {
-                            implicitHeight: 26; implicitWidth: 26; radius: Tok.r
-                            color: cpMa.containsMouse ? Tok.alpha(Tok.accent, 0.16) : Tok.surface
-                            border.width: 1; border.color: Tok.rule
-                            Sym { anchors.centerIn: parent; text: "content_copy"; sz: 14; color: Tok.ink2 }
+                            implicitHeight: 28; implicitWidth: 28; radius: 14
+                            color: cpMa.containsMouse ? Tok.primaryContainer : Tok.wellFill
+                            Sym { anchors.centerIn: parent; text: "content_copy"; sz: 15; color: cpMa.containsMouse ? Tok.containerInk : Tok.ink2 }
                             MouseArea {
                                 id: cpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: if (root.currentNote) Quickshell.execDetached(["sh", "-c", "printf '%s' \"$1\" | wl-copy && notify-send 'sea-shell' 'Note copied'", "sh", root.currentNote.content || ""])
@@ -238,10 +238,9 @@ Scope {
                         }
                         Rectangle {
                             visible: root.notes.length > 1
-                            implicitHeight: 26; implicitWidth: 26; radius: Tok.r
-                            color: delMa.containsMouse ? Tok.critWash : Tok.surface
-                            border.width: 1; border.color: delMa.containsMouse ? Tok.crit : Tok.rule
-                            Sym { anchors.centerIn: parent; text: "delete"; sz: 14; color: delMa.containsMouse ? Tok.crit : Tok.ink3 }
+                            implicitHeight: 28; implicitWidth: 28; radius: 14
+                            color: delMa.containsMouse ? Tok.critWash : Tok.wellFill
+                            Sym { anchors.centerIn: parent; text: "delete"; sz: 15; color: delMa.containsMouse ? Tok.crit : Tok.ink3 }
                             MouseArea { id: delMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.deleteCurrent() }
                         }
                     }
@@ -249,12 +248,12 @@ Scope {
                     // ---- Inline new note name prompt ----
                     RowLayout {
                         visible: root.addingNote
-                        Layout.fillWidth: true; spacing: 6
+                        Layout.fillWidth: true; spacing: 8
                         Rectangle {
-                            Layout.fillWidth: true; implicitHeight: 30; radius: Tok.r
-                            color: Tok.sunken; border.width: 1; border.color: Tok.accent
+                            Layout.fillWidth: true; implicitHeight: 34; radius: 17
+                            color: Tok.wellFill; border.width: 1.5; border.color: Tok.accent
                             TextInput {
-                                id: newIn; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                id: newIn; anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                                 verticalAlignment: TextInput.AlignVCenter
                                 color: Tok.ink; font.pixelSize: 12; font.family: Tok.sans
                                 text: root.newTitle; onTextChanged: root.newTitle = text
@@ -264,13 +263,13 @@ Scope {
                             }
                         }
                         Rectangle {
-                            implicitHeight: 30; implicitWidth: 68; radius: Tok.r; color: Tok.accent
+                            implicitHeight: 34; implicitWidth: 74; radius: 17; color: Tok.accent
                             Text { anchors.centerIn: parent; text: "Create"; color: Tok.accentInk; font.pixelSize: 12; font.family: Tok.sans; font.weight: Font.DemiBold }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.createNote(newIn.text) }
                         }
                     }
 
-                    // ---- Clickable checklist pills (if note has - [ ] lines) ----
+                    // ---- Clickable checklist pills ----
                     Flow {
                         visible: root.checklistItems.length > 0
                         Layout.fillWidth: true
@@ -279,9 +278,8 @@ Scope {
                             model: root.checklistItems.slice(0, 6)
                             delegate: Rectangle {
                                 required property var modelData
-                                implicitHeight: 24; implicitWidth: Math.min(220, ckRow.implicitWidth + 14); radius: Tok.rSmall
-                                color: modelData.done ? Tok.okWash : Tok.surface
-                                border.width: 1; border.color: modelData.done ? Tok.alpha(Tok.ok, 0.45) : Tok.rule
+                                implicitHeight: 26; implicitWidth: Math.min(220, ckRow.implicitWidth + 16); radius: 13
+                                color: modelData.done ? Tok.okWash : Tok.wellFill
                                 Row {
                                     id: ckRow; anchors.centerIn: parent; spacing: 5
                                     Sym { anchors.verticalCenter: parent.verticalCenter; text: modelData.done ? "check_box" : "check_box_outline_blank"; sz: 14; color: modelData.done ? Tok.ok : Tok.ink3 }
@@ -297,20 +295,20 @@ Scope {
                         }
                     }
 
-                    // ---- Main markdown editor ----
+                    // ---- Main markdown editor pod ----
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: Tok.r
-                        color: Tok.sunken
-                        border.width: 1
-                        border.color: editor.activeFocus ? Tok.alpha(Tok.accent, 0.7) : Tok.rule
+                        radius: Tok.rPod
+                        color: Tok.wellFill
+                        border.width: editor.activeFocus ? 1.5 : 0
+                        border.color: Tok.alpha(Tok.accent, 0.7)
                         clip: true
 
                         Flickable {
                             id: flick
                             anchors.fill: parent
-                            anchors.margins: 10
+                            anchors.margins: 12
                             contentWidth: width
                             contentHeight: Math.max(height, editor.implicitHeight)
                             clip: true

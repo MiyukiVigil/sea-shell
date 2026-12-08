@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Widgets
 
 // What the lock screen looks like, on one screen. It holds no state of its own: lock.qml owns
 // the session lock, PAM and the typed password and hands them in, and Settings hands in sample
@@ -33,6 +34,8 @@ Item {
     property var battery: null              // { pct, charging } or null on a desktop
     property var glance: ({})               // { wxTemp, wxCond, events: [{ title, date, time }] } from the bar
     property bool leaving: false
+    property string depthMask: ""           // 9.0 opt-in foreground cutout PNG for behind-subject clock layering
+    property bool standBy: false            // 9.0 bedside/desk StandBy oversized clock mode
     // ---- out ----
     signal key(var event)
     signal wake()
@@ -108,6 +111,19 @@ Item {
         anchors.fill: parent
         opacity: lk.leaving ? 0 : 1
         Behavior on opacity { NumberAnimation { duration: 220 * lk.motion } }
+
+        // ---------- 9.0 opt-in depth cutout layer (renders foreground subject over clock) ----------
+        Image {
+            visible: lk.depthMask !== "" && !lk.login
+            z: 2
+            anchors.fill: parent
+            source: lk.depthMask ? Tok.fileUrl(lk.depthMask) : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: false
+            opacity: lk.login ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 280 * lk.motion } }
+        }
 
         // ---------- idle: the clock and what you missed ----------
         Column {
@@ -242,7 +258,7 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 116 * lk.u; height: width; radius: width / 2
                 color: Qt.rgba(1, 1, 1, 0.12); border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.5)
-                Text { anchors.centerIn: parent; text: "person"; font.family: "Material Symbols Outlined"; font.pixelSize: 54 * lk.u; color: lk.dim }
+                Text { anchors.centerIn: parent; text: "person"; font.family: "Material Symbols Rounded"; font.pixelSize: 54 * lk.u; color: lk.dim }
                 Image {
                     id: face
                     anchors.fill: parent; anchors.margins: 3
@@ -384,10 +400,10 @@ Item {
             anchors.bottom: parent.bottom; anchors.bottomMargin: 36 * lk.u
             width: 360 * lk.u; height: 64 * lk.u; radius: 18 * lk.u
             color: lk.glass; border.width: 1; border.color: lk.glassLine
-            Rectangle {
+            ClippingRectangle {
                 id: art
                 x: 10 * lk.u; anchors.verticalCenter: parent.verticalCenter
-                width: 44 * lk.u; height: width; radius: 10 * lk.u; color: Qt.rgba(1, 1, 1, 0.1); clip: true
+                width: 44 * lk.u; height: width; radius: 10 * lk.u; color: Qt.rgba(1, 1, 1, 0.1)
                 Text { anchors.centerIn: parent; text: "music_note"; font.family: "Material Symbols Rounded"; font.pixelSize: 22 * lk.u; color: lk.faint }
                 Image { anchors.fill: parent; source: lk.player ? (lk.player.trackArtUrl || "") : ""
                     fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 128 }
@@ -491,35 +507,43 @@ Item {
             width: 220 * lk.u; height: pmCol.implicitHeight + 12 * lk.u; radius: 18 * lk.u
             color: Qt.rgba(0.04, 0.05, 0.08, 0.82); border.width: 1; border.color: lk.glassLine
             opacity: open ? 1 : 0; visible: opacity > 0
+            layer.enabled: opacity > 0 && opacity < 1
             transform: Translate { y: powerMenu.open ? 0 : 8 * lk.u; Behavior on y { NumberAnimation { duration: 180 * lk.motion; easing.type: Easing.OutCubic } } }
             Behavior on opacity { NumberAnimation { duration: 150 * lk.motion } }
-            onOpenChanged: if (!open) armed = ""
-            Column {
-                id: pmCol
-                anchors.centerIn: parent; width: parent.width - 12 * lk.u
-                Repeater {
-                    model: [ { a: "suspend", i: "bedtime", l: "Suspend", ask: false },
-                             { a: "reboot", i: "restart_alt", l: "Restart", ask: true },
-                             { a: "poweroff", i: "power_settings_new", l: "Shut down", ask: true } ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        readonly property bool arm: powerMenu.armed === modelData.a
-                        width: pmCol.width; height: 42 * lk.u; radius: 12 * lk.u
-                        color: arm ? Qt.rgba(1, 0.42, 0.38, 0.22) : ima.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
-                        Row {
-                            anchors.left: parent.left; anchors.leftMargin: 14 * lk.u; anchors.verticalCenter: parent.verticalCenter
-                            spacing: 12 * lk.u
-                            Text { text: modelData.i; font.family: "Material Symbols Rounded"; font.pixelSize: 19 * lk.u
-                                color: arm ? "#ffb4ab" : "white"; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: arm ? "Click again to " + modelData.l.toLowerCase() : modelData.l
-                                font.family: Tok.sans; font.pixelSize: 13 * lk.u; color: arm ? "#ffb4ab" : "white"
-                                anchors.verticalCenter: parent.verticalCenter }
+            onOpenChanged: if (!open) { armed = ""; lkPmGlide.reset() }
+            Item {
+                anchors.centerIn: parent; width: parent.width - 12 * lk.u; height: pmCol.implicitHeight
+                GlideHighlight { id: lkPmGlide; fill: Qt.rgba(1, 1, 1, 0.12); rad: 12 * lk.u }
+                Column {
+                    id: pmCol
+                    width: parent.width
+                    Repeater {
+                        model: [ { a: "suspend", i: "bedtime", l: "Suspend", ask: false },
+                                 { a: "reboot", i: "restart_alt", l: "Restart", ask: true },
+                                 { a: "poweroff", i: "power_settings_new", l: "Shut down", ask: true } ]
+                        delegate: Rectangle {
+                            id: lkPmRow
+                            required property var modelData
+                            readonly property bool arm: powerMenu.armed === modelData.a
+                            width: pmCol.width; height: 42 * lk.u; radius: 12 * lk.u
+                            color: arm ? Qt.rgba(1, 0.42, 0.38, 0.22) : "transparent"
+                            Row {
+                                anchors.left: parent.left; anchors.leftMargin: 14 * lk.u; anchors.verticalCenter: parent.verticalCenter
+                                spacing: 12 * lk.u
+                                Text { text: modelData.i; font.family: "Material Symbols Rounded"; font.pixelSize: 19 * lk.u
+                                    color: arm ? "#ffb4ab" : "white"; anchors.verticalCenter: parent.verticalCenter }
+                                Text { text: arm ? "Click again to " + modelData.l.toLowerCase() : modelData.l
+                                    font.family: Tok.sans; font.pixelSize: 13 * lk.u; color: arm ? "#ffb4ab" : "white"
+                                    anchors.verticalCenter: parent.verticalCenter }
+                            }
+                            MouseArea { id: ima; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onEntered: if (!arm) lkPmGlide.track(lkPmRow)
+                                onExited: lkPmGlide.leave(lkPmRow)
+                                onClicked: {
+                                    if (modelData.ask && !arm) { powerMenu.armed = modelData.a; return }
+                                    powerMenu.open = false; lk.power(modelData.a);
+                                } }
                         }
-                        MouseArea { id: ima; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (modelData.ask && !arm) { powerMenu.armed = modelData.a; return }
-                                powerMenu.open = false; lk.power(modelData.a);
-                            } }
                     }
                 }
             }

@@ -46,6 +46,7 @@ ShellRoot {
     property bool hasCrop: false
     property bool cropping: false
     property bool exporting: false         // true only during a grab (hides crop mask)
+    property bool prettyFrame: false       // wrap export in rounded Tok v2 gradient frame + shadow
 
     property string hoverTip: ""
 
@@ -169,7 +170,10 @@ ShellRoot {
                 ? "-crop " + root.cropW + "x" + root.cropH + "+" + root.cropX + "+" + root.cropY + " +repage "
                 : "";
             var out = "/tmp/sea-shot-final.png";
-            var base = "magick " + root.rawPath + " " + cropExpr + out;
+            var framed = root.prettyFrame
+                ? (" && magick " + out + " \\( +clone -alpha extract -draw 'fill black polygon 0,0 0,18 18,0 fill white circle 18,18 18,0' \\( +clone -flip \\) -compose Multiply -composite \\( +clone -flop \\) -compose Multiply -composite \\) -alpha off -compose CopyOpacity -composite \\( +clone -background 'rgba(10,14,24,0.45)' -shadow 60x18+0+12 \\) +swap -background none -layers merge +repage -bordercolor '" + Tok.accent + "' -border 36 " + out)
+                : "";
+            var base = "magick " + root.rawPath + " " + cropExpr + out + framed;
             var copy = "wl-copy --type image/png < " + out;
             var cmd;
             if (mode === "pin") {
@@ -191,7 +195,7 @@ ShellRoot {
 
     component Sym: Text {
         property int sz: 16
-        font.family: "Material Symbols Outlined"
+        font.family: "Material Symbols Rounded"
         font.pixelSize: sz
         color: Tok.ink2
         horizontalAlignment: Text.AlignHCenter
@@ -200,10 +204,9 @@ ShellRoot {
 
     // a hairline between toolbar sections
     component Divider: Rectangle { Layout.alignment: Qt.AlignVCenter; width: 1; height: 24
-        color: Tok.alpha(Tok.ink, 0.10) }
+        color: Tok.hairline }
 
-    // a toolbar button with hover tooltip: round, and the chosen tool filled with the accent,
-    // as macOS Markup marks its current tool
+    // a toolbar button with hover tooltip: round, and the chosen tool filled with primaryContainer
     component TBtn: Rectangle {
         id: tb
         property string icon: ""
@@ -212,11 +215,11 @@ ShellRoot {
         property color tint: Tok.ink2
         signal act()
         width: 36; height: 36; radius: 18
-        color: active ? Tok.accent : (tbm.containsMouse ? Tok.alpha(Tok.ink, 0.08) : "transparent")
+        color: active ? Tok.primaryContainer : (tbm.containsMouse ? Tok.podFill : "transparent")
         scale: tbm.pressed ? 0.94 : 1
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
-        Sym { anchors.centerIn: parent; text: tb.icon; sz: 19; color: tb.active ? Tok.accentInk : tb.tint }
+        Sym { anchors.centerIn: parent; text: tb.icon; sz: 19; color: tb.active ? Tok.containerInk : tb.tint }
         MouseArea { id: tbm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
             onClicked: tb.act()
             onEntered: root.hoverTip = tb.tip
@@ -252,6 +255,7 @@ ShellRoot {
                     case Qt.Key_N: root.tool = "step"; e.accepted = true; break;
                     case Qt.Key_T: root.tool = "text"; e.accepted = true; break;
                     case Qt.Key_C: root.tool = "crop"; e.accepted = true; break;
+                    case Qt.Key_F: root.prettyFrame = !root.prettyFrame; e.accepted = true; break;
                     case Qt.Key_P: root.exportShot("pin"); e.accepted = true; break;
                     case Qt.Key_X: root.clearAll(); e.accepted = true; break;
                     case Qt.Key_Return:
@@ -466,14 +470,13 @@ ShellRoot {
                 // ---------- floating toolbar ----------
                 // One bar along the foot, in the shell's language: round tools, round swatches,
                 // and the two ways out (Copy, Save) as named buttons rather than three more icons.
-                Rectangle {
+                Glass {
                     id: toolbar
+                    sheet: true
                     anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 28 }
                     scale: root.uiFor(mainWin.screen)
                     transformOrigin: Item.Bottom
-                    width: bar.implicitWidth + 20; height: 56; radius: 28
-                    color: Tok.bg
-                    border.width: 1; border.color: Tok.alpha(Tok.ink, 0.10)
+                    width: bar.implicitWidth + 24; height: 56; radius: 28
 
                     // tooltip: dark on any capture, so it reads over a white page or a black one
                     Rectangle {
@@ -545,6 +548,7 @@ ShellRoot {
                             TBtn { icon: "undo";         tip: "Undo  (Ctrl Z)";            onAct: root.undo() }
                             TBtn { icon: "delete_sweep"; tip: "Clear all  (X)";            onAct: root.clearAll() }
                             TBtn { icon: "text_fields";  tip: "Copy the text in it (OCR)"; onAct: ocrProc.run() }
+                            TBtn { icon: "filter_frames"; tip: "Pretty share frame  (F)"; active: root.prettyFrame; onAct: root.prettyFrame = !root.prettyFrame }
                             TBtn { icon: "keep";         tip: "Pin to screen  (P)";        onAct: root.exportShot("pin") }
                         }
 

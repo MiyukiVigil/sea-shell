@@ -135,7 +135,7 @@ Item {
     // over Firefox's File, Edit, View. The bar fades out while this is true, whichever way it
     // resolves, and the name holds with the menus so the two never disagree on the way.
     readonly property bool snapStale: {
-        if (!root.snap || !root.snap["class"] || root.snapSaysNoWindow) return false;
+        if (!root.featureOn || !root.snap || !root.snap["class"] || root.snapSaysNoWindow) return false;
         try {
             var t = Hyprland.activeToplevel;
             if (!t) return false;
@@ -328,7 +328,10 @@ Item {
             var e = DesktopEntries.heuristicLookup(c);
             if (e && e.name && ("" + e.name).length) return "" + e.name;
         } catch (err) {}
-        var t = c.indexOf(".") >= 0 ? c.slice(c.lastIndexOf(".") + 1) : c;
+        var parts = c.split(".").filter(function(p) {
+            return p.length > 0 && !(p.length >= 18 && /^[A-Za-z0-9+/_=-]+$/.test(p));
+        });
+        var t = parts.length ? parts[parts.length - 1] : c;
         return t.length ? t.charAt(0).toUpperCase() + t.slice(1) : "Desktop";
     }
     // THE APPLICATION'S OWN ICON, when the desktop entry names one we can find.
@@ -456,7 +459,8 @@ Item {
         }
     }
 
-    implicitWidth: root.available ? Math.ceil(stripWidth) : 0
+    // Keep strip width intact while fading out so the bar never snaps to 0px mid-transition.
+    implicitWidth: (root.available || root.visible) ? Math.ceil(stripWidth) : 0
     implicitHeight: parent ? parent.height : 22
     width: implicitWidth
     height: implicitHeight
@@ -469,27 +473,20 @@ Item {
         id: snapFile
         path: Quickshell.env("HOME") + "/.cache/sea-shell/appmenu.json"
         watchChanges: true
-        // The RAW text of the last snapshot that was accepted. The heartbeat below re-reads
-        // this file once a second whether or not anything changed, and assigning root.snap
-        // hands every derived property a brand-new object — new `menus`, new `levels`, new
-        // arrays at every depth — so the open card's row Repeater tore itself down and rebuilt
-        // once a second. On a small menu that was a flicker; on LibreOffice, whose File menu
-        // is thirty rows, it was a visible flash. Comparing the text first makes an unchanged
-        // heartbeat free, which is what a heartbeat is supposed to be.
         property string lastText: ""
         function apply(refresh) {
             try {
                 if (refresh !== false) reload();
                 var t = text() || "";
+                // Guard against mid-write empty reads (prevents 1-frame bar flash on focus change).
+                if (!t.trim()) return;
                 if (t === snapFile.lastText) return;
-                snapFile.lastText = t;
-                if (!t.trim()) { root.snap = { "menus": [], "mode": "none" }; return }
                 var parsed = JSON.parse(t);
+                snapFile.lastText = t;
                 parsed.menus = root.cleanMenu(parsed.menus);
                 root.snap = parsed;
             } catch (e) {
-                snapFile.lastText = "";
-                root.snap = { "menus": [], "mode": "none" };
+                // Transient partial JSON while daemon is rewriting: keep last valid snapshot until next tick.
             }
         }
         onFileChanged: apply()
@@ -840,7 +837,7 @@ Item {
                     // draw at once and the pill never has a hole in it either.
                     visible: !appPixmap.visible && root.appIcon.length > 0
                     text: root.appIcon
-                    font.family: "Material Symbols Outlined"
+                    font.family: "Material Symbols Rounded"
                     font.pixelSize: 13
                     color: root.pal ? root.pal.iris : "#818cf8"
                 }
@@ -897,7 +894,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: "more_horiz"
-                font.family: "Material Symbols Outlined"
+                font.family: "Material Symbols Rounded"
                 font.pixelSize: 14
                 color: root.openIndex === -2 ? Tok.accentInk
                                              : (moreMa.containsMouse ? root.pal.text : root.pal.sub)
@@ -933,7 +930,7 @@ Item {
             Text {
                 anchors.centerIn: parent
                 text: "search"
-                font.family: "Material Symbols Outlined"
+                font.family: "Material Symbols Rounded"
                 font.pixelSize: 13
                 color: root.searching ? Tok.accentInk
                                       : (hudMa.containsMouse ? (root.pal ? root.pal.text : "#fff")
@@ -1516,6 +1513,7 @@ Item {
                         property real slide: root.barEdge === "bottom" ? 7 : -7
                         y: lvl.g.y + lvl.slide
                         opacity: 0
+                        layer.enabled: opacity > 0 && opacity < 1
                         visible: lvl.live || lvl.opacity > 0.01
                         // "Appearing" is now a state change, not a construction, so the entry
                         // animation hangs off that instead of Component.onCompleted. Going
@@ -1770,7 +1768,7 @@ Item {
                                         // Drawing both as a tick said a set of mutually
                                         // exclusive options could all be chosen at once.
                                         text: rowIt.modelData.radio ? "radio_button_checked" : "Check"
-                                        font.family: "Material Symbols Outlined"
+                                        font.family: "Material Symbols Rounded"
                                         font.pixelSize: rowIt.modelData.radio ? 11 : 12
                                         color: rowIt.lit ? Tok.accentInk
                                                          : (root.pal ? root.pal.iris : "#8ad")
@@ -1835,7 +1833,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: rowIt.hasKids || rowIt.isStub
                                         text: "chevron_right"
-                                        font.family: "Material Symbols Outlined"
+                                        font.family: "Material Symbols Rounded"
                                         font.pixelSize: 13
                                         color: rowIt.lit
                                                ? Tok.accentInk
@@ -2005,7 +2003,7 @@ Item {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         text: "search"
-                        font.family: "Material Symbols Outlined"
+                        font.family: "Material Symbols Rounded"
                         font.pixelSize: 13
                         color: root.pal ? root.pal.faint : "#777"
                     }

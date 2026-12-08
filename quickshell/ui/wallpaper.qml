@@ -1,5 +1,5 @@
-//@ pragma UseQApplication
 // sea-shell — the wallpaper picker, as a program.
+// No UseQApplication needed: pure QtQuick + Quickshell (avoids loading QtWidgets + GTK3 ~15 MB).
 //
 // The picker itself is WallpaperPicker.qml and lives inside the bar now. The reason is one
 // measurement: constructing QtMultimedia's MediaPlayer costs 642ms of one-time plugin

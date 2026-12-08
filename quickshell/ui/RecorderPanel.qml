@@ -59,7 +59,9 @@ Scope {
 
     // ---- lifecycle ----
     property bool shown: false
+    property bool selecting: false        // true while slurp is open for region drag
     property int  ticking: 0              // countdown seconds remaining; 0 = not counting
+    readonly property bool busy: root.selecting || slurpProc.running || root.ticking > 0
     property string pendingGeom: ""
 
     // A warm window whose output went away (lid shut, monitor unplugged) is closed by the
@@ -72,20 +74,27 @@ Scope {
         var f = Hyprland.focusedMonitor, s = Quickshell.screens, t = null;
         for (var i = 0; f && i < s.length; i++) if (s[i].name === f.name) t = s[i];
         if (!t && s.length) t = s[0];
-        if (t && (t !== w.screen || root.screensMoved || !w.backingWindowVisible || !w.visible)) {
+        if (t && w.visible && (t !== w.screen || root.screensMoved || !w.backingWindowVisible)) {
             w.visible = false;
             w.screen = t;
-            w.visible = true;
-        }
+            w.visible = Qt.binding(function() { return win.live; });
+        } else if (t) w.screen = t;
         root.screensMoved = false;
     }
-    function open()   { if (root.recording) return; root.placeOn(win); root.load(); root.probe(); root.shown = true }
+    function cancelCountdown() {
+        tick.stop();
+        root.ticking = 0;
+        root.pendingGeom = "";
+    }
+    function open()   { if (root.recording || root.busy) return; root.placeOn(win); root.load(); root.probe(); root.shown = true }
     function close()  { root.shown = false }
-    // SUPER+R is one key for the whole feature: it stops a running recording, otherwise
-    // it opens the chooser. So the "already recording" case never opens a window you'd
-    // then have to dismiss to get at the stop button.
+    // SUPER+R is one key for the whole feature: it stops a running recording, cancels an
+    // active countdown, otherwise opens the chooser. So the "already recording" case never
+    // opens a window you'd then have to dismiss to get at the stop button.
     function toggle() {
         if (root.recording) { root.stop(); return }
+        if (root.ticking > 0) { root.cancelCountdown(); return }
+        if (root.busy) return;
         if (root.shown) root.close(); else root.open();
     }
     function stop()   { Quickshell.execDetached([root.script, "stop"]) }
@@ -149,11 +158,17 @@ Scope {
     // drag a region, count down, and only then hand over. Otherwise the chooser and
     // the slurp overlay end up in frame one of the recording.
     function begin() {
-        if (root.recording || !root.wfAvail) return;
+        if (root.recording || !root.wfAvail || root.busy) return;
         root.save();
-        root.shown = false;
-        if (root.capture === "region") slurpProc.running = true;
-        else root.afterGeom("");
+        if (root.capture === "region") {
+            root.selecting = true;
+            root.shown = false;
+            slurpProc.running = true;
+        } else {
+            if (root.countdown > 0) root.ticking = root.countdown;
+            root.shown = false;
+            root.afterGeom("");
+        }
     }
     Process {
         id: slurpProc
@@ -167,8 +182,8 @@ Scope {
         command: ["sh", "-c", "exec slurp -d </dev/null"]
         stdout: StdioCollector { id: slurpOut; onStreamFinished: {
             var g = slurpOut.text.trim();
-            if (g === "") return;             // cancelled the drag — not an error
-            root.afterGeom(g);
+            if (g !== "") root.afterGeom(g);  // empty = cancelled the drag — not an error
+            root.selecting = false;
         } } }
     function afterGeom(geom) {
         root.pendingGeom = geom;
@@ -242,22 +257,22 @@ Scope {
     // The control centre's language, as the dashboard and the shortcuts sheet speak it: titled
     // groups on thin ink panels, macOS segmented controls for one-of-several choices, and the
     // capture targets as tiles.
-    readonly property color groupFill: Tok.surface
-    readonly property color groupRule: Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
-    readonly property color rowHover:  Tok.alpha(Tok.ink, Tok.light ? 0.05 : 0.075)
-    readonly property color track:     Tok.sunken
+    readonly property color groupFill: Tok.wellFill
+    readonly property color groupRule: Tok.hairline
+    readonly property color rowHover:  Tok.podFill
+    readonly property color track:     Tok.podFill
     SurfaceMotion { id: motion; opened: root.shown; reduced: Tok.reducedMotion; enterDuration: 180; exitDuration: 110 }
 
     component Sym: Text {
         property int sz: 18
-        font.family: "Material Symbols Outlined"
+        font.family: "Material Symbols Rounded"
         font.pixelSize: sz
         color: Tok.ink2
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }
 
-    // a titled group: the title above, a rounded panel holding the rows
+    // a titled group: the title above, a borderless Tok v2 tonal pod holding the rows
     component Group: ColumnLayout {
         id: grp
         property string title: ""
@@ -268,9 +283,8 @@ Scope {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: gBody.implicitHeight + Tok.s3 * 2
-            radius: Tok.r + 4
+            radius: Tok.rPod
             color: root.groupFill
-            border.width: 1; border.color: root.groupRule
             ColumnLayout {
                 id: gBody
                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: Tok.s3 }
@@ -291,15 +305,15 @@ Scope {
         Row { id: lnSlot; spacing: Tok.s2 }
     }
 
-    // macOS segmented control: one track, the chosen segment raised out of it
+    // Tok v2 segmented capsule: tonal track with primaryContainer active pill
     component Segmented: Rectangle {
         id: sc
         property var options: []          // [{ label, value, enabled }]
         property var value
         signal picked(var v)
-        implicitWidth: scRow.implicitWidth + 4
-        implicitHeight: 30
-        radius: 15
+        implicitWidth: scRow.implicitWidth + 6
+        implicitHeight: 32
+        radius: 16
         color: root.track
         Row {
             id: scRow
@@ -313,14 +327,12 @@ Scope {
                     width: Math.max(52, scT.implicitWidth + 24)
                     height: 26
                     radius: 13
-                    color: on ? (Tok.light ? "#ffffff" : Tok.alpha(Tok.ink, 0.16)) : (scMa.containsMouse && ok ? root.rowHover : "transparent")
-                    border.width: on ? 1 : 0
-                    border.color: root.groupRule
+                    color: on ? Tok.primaryContainer : (scMa.containsMouse && ok ? Tok.pillBg : "transparent")
                     opacity: ok ? 1 : 0.4
                     Behavior on color { ColorAnimation { duration: Tok.mFast } }
                     IndText { id: scT; anchors.centerIn: parent; text: modelData.label; sz: Tok.tData + 1
-                        font.weight: parent.on ? Font.DemiBold : Font.Normal
-                        color: parent.on ? Tok.ink : Tok.ink2 }
+                        font.weight: parent.on ? Font.DemiBold : Font.Medium
+                        color: parent.on ? Tok.containerInk : Tok.ink2 }
                     MouseArea { id: scMa; anchors.fill: parent; hoverEnabled: true; enabled: parent.ok
                         cursorShape: Qt.PointingHandCursor; onClicked: sc.picked(modelData.value) }
                 }
@@ -328,27 +340,25 @@ Scope {
         }
     }
 
-    // a device to pick (microphone, output) — a pill, filled when chosen
+    // a device to pick (microphone, output) — a stadium pill
     component Pick: Rectangle {
         id: pk
         property string label: ""
         property bool on: false
         signal tapped()
         implicitWidth: Math.min(260, pkT.implicitWidth + 26)
-        implicitHeight: 28
-        radius: 14
-        color: pk.on ? Tok.accentWash : (pkMa.containsMouse ? root.rowHover : "transparent")
-        border.width: 1
-        border.color: pk.on ? Tok.alpha(Tok.accent, 0.5) : root.groupRule
+        implicitHeight: 30
+        radius: 15
+        color: pk.on ? Tok.primaryContainer : (pkMa.containsMouse ? root.rowHover : Tok.pillBg)
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
         IndText { id: pkT; anchors.centerIn: parent; width: Math.min(implicitWidth, pk.width - 20)
             elide: Text.ElideRight; text: pk.label; sz: Tok.tData + 1
-            color: pk.on ? Tok.accent : Tok.ink2; font.weight: pk.on ? Font.DemiBold : Font.Normal }
+            color: pk.on ? Tok.containerInk : Tok.ink2; font.weight: pk.on ? Font.DemiBold : Font.Medium }
         MouseArea { id: pkMa; anchors.fill: parent; hoverEnabled: true
             cursorShape: Qt.PointingHandCursor; onClicked: pk.tapped() }
     }
 
-    // what to capture, as a tile
+    // what to capture, as a borderless tonal tile
     component CaptureTile: Rectangle {
         id: tg
         property string icon: ""
@@ -358,10 +368,8 @@ Scope {
         signal tapped()
         Layout.fillWidth: true
         implicitHeight: 82
-        radius: Tok.r + 4
-        color: tg.on ? Tok.accentWash : (tgMa.containsMouse ? root.rowHover : root.groupFill)
-        border.width: 1
-        border.color: tg.on ? Tok.alpha(Tok.accent, 0.55) : root.groupRule
+        radius: Tok.rPod
+        color: tg.on ? Tok.primaryContainer : (tgMa.containsMouse ? root.rowHover : root.groupFill)
         scale: tgMa.pressed ? 0.97 : 1
         Behavior on color { ColorAnimation { duration: Tok.mFast } }
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
@@ -370,11 +378,11 @@ Scope {
             width: parent.width - 16
             spacing: 3
             Sym { anchors.horizontalCenter: parent.horizontalCenter; text: tg.icon; sz: 26
-                color: tg.on ? Tok.accent : Tok.ink }
+                color: tg.on ? Tok.containerInk : Tok.ink }
             IndText { anchors.horizontalCenter: parent.horizontalCenter; text: tg.label; sz: Tok.tDense
-                font.weight: Font.Medium; color: tg.on ? Tok.accent : Tok.ink }
+                font.weight: Font.DemiBold; color: tg.on ? Tok.containerInk : Tok.ink }
             IndText { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
-                visible: tg.sub !== ""; text: tg.sub; sz: Tok.tData - 1; color: Tok.ink3 }
+                visible: tg.sub !== ""; text: tg.sub; sz: Tok.tData - 1; color: tg.on ? Tok.containerInk : Tok.ink3 }
         }
         MouseArea { id: tgMa; anchors.fill: parent; hoverEnabled: true
             cursorShape: Qt.PointingHandCursor; onClicked: tg.tapped() }
@@ -392,8 +400,6 @@ Scope {
         opacity: bt.enabled ? 1 : 0.45
         color: bt.primary ? (btMa.containsMouse ? Qt.lighter(Tok.crit, 1.08) : Tok.crit)
                           : (btMa.containsMouse ? root.rowHover : root.groupFill)
-        border.width: bt.primary ? 0 : 1
-        border.color: root.groupRule
         scale: btMa.pressed ? 0.97 : 1
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
         Row {
@@ -455,15 +461,15 @@ Scope {
             Keys.onReturnPressed: root.begin()
             Keys.onEnterPressed: root.begin() }
 
-        Rectangle {
+        Glass {
+            sheet: true
             anchors.centerIn: scrim
             anchors.verticalCenterOffset: (1 - motion.progress) * 14
             width: 600
             height: card.implicitHeight + Tok.s6 * 2
-            radius: Tok.rCard
-            color: Tok.bg
-            border.width: 1; border.color: root.groupRule
+            radius: Tok.rDrop
             opacity: motion.progress
+            layer.enabled: opacity > 0 && opacity < 1
             scale: 0.98 + 0.02 * motion.progress
             MouseArea { anchors.fill: parent }
 
@@ -656,7 +662,7 @@ Scope {
                             MouseArea {
                                 id: dirMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    var d = root.dir !== "" ? root.dir : "$HOME/Videos/Recordings";
+                                    var d = (root.dir !== "" ? root.dir : "$HOME/Videos/Recordings").replace(/^~(?=\/|$)/, "$HOME");
                                     Quickshell.execDetached(["sh", "-c", "mkdir -p \"" + d + "\" && xdg-open \"" + d + "\""]);
                                     root.close();
                                 }
@@ -688,6 +694,7 @@ Scope {
     // before wf-recorder starts, so it can't land in frame one.
     PanelWindow {
         id: cd
+        screen: win.screen
         visible: root.ticking > 0
         anchors { top: true; bottom: true; left: true; right: true }
         color: "transparent"

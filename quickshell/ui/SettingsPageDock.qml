@@ -19,8 +19,14 @@ ColumnLayout {
     MacList {
         ToggleCard {
             icon: "apps"; title: "Enable Dock"
-            desc: "Show a floating dock for pinned and running apps. Right-click an icon to pin or unpin."
+            desc: "Show a floating sea-glass dock for pinned and running apps. Right-click any icon for window actions & pinning; drag pinned icons to reorder."
             on: root.apDock; onToggled: { root.apDock = !root.apDock; root.saveAppearance() }
+        }
+        MacDivider {}
+        ToggleCard {
+            icon: "grid_view"; title: "Show App Launcher button"
+            desc: "Pin a leading Applications launcher button at the start of the dock."
+            on: root.apDockLauncher; onToggled: { root.apDockLauncher = !root.apDockLauncher; root.saveAppearance() }
         }
         MacDivider {}
         SliderRow {

@@ -1,137 +1,183 @@
-// sea-shell — Notification Centre dropdown body (extracted from shell.qml).
-// Supports per-app Mute rules AND per-app Priority rules (bypass DND), undoable dismiss,
-// and full keyboard navigation (↑↓ move · ⏎ expand · Del dismiss · M mute · P priority).
+// sea-shell — Tok v2 Notification Centre dropdown.
 import QtQuick
 
 Column {
     id: nd
     property var shellRoot: null
     property bool shown: false
-    spacing: 4
+    spacing: 8
 
     onShownChanged: {
         if (shellRoot) {
             shellRoot.notifCursor = -1;
             shellRoot.notifOpen = ({});
+            if (!shown) shellRoot.notifQuery = "";
         }
     }
 
-    // Header
-    Item {
-        width: parent.width; height: 28
-        Text {
-            anchors { verticalCenter: parent.verticalCenter; left: parent.left }
-            text: "Notifications"; color: Tok.ink; font.pixelSize: 15; font.family: Tok.sans; font.bold: true
-        }
-        Row {
-            anchors { verticalCenter: parent.verticalCenter; right: parent.right }
-            spacing: 6
-            // Do Not Disturb toggle
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: dndRow.width + 16; height: 22; radius: Tok.r
-                readonly property bool sil: !!(shellRoot && shellRoot.silenced)
-                color: sil ? Tok.alpha(Tok.warn, 0.20) : (dndMa.containsMouse ? Tok.raised : Tok.surface)
-                border.width: 1; border.color: sil ? Tok.alpha(Tok.warn, 0.55) : Tok.rule
-                Row {
-                    id: dndRow; anchors.centerIn: parent; spacing: 4
-                    Sym { anchors.verticalCenter: parent.verticalCenter; text: parent.parent.sil ? "do_not_disturb_on" : "do_not_disturb_off"; sz: 13; color: parent.parent.sil ? Tok.warn : Tok.ink2 }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: (shellRoot && shellRoot.quietNow && !shellRoot.dnd) ? "Quiet" : "DND"
-                        color: parent.parent.sil ? Tok.warn : Tok.ink2; font.pixelSize: 11; font.family: Tok.sans; font.bold: !!(shellRoot && shellRoot.dnd)
-                    }
+    DropHeader {
+        backIcon: (shellRoot && shellRoot.popBack !== "") ? "arrow_back" : ""
+        onBack: if (shellRoot) shellRoot.goBackPop()
+        icon: (shellRoot && shellRoot.silenced) ? "do_not_disturb_on" : "notifications"
+        title: "Notifications"
+        status: (shellRoot && shellRoot.silenced)
+            ? ((shellRoot.quietNow && !shellRoot.dnd) ? "Quiet hours active" : "Do not disturb on")
+            : (shellRoot && shellRoot.notes.length > 0 ? shellRoot.notes.length + " waiting" : "All caught up")
+        tone: (shellRoot && shellRoot.silenced) ? "warn" : "neutral"
+        value: (shellRoot && shellRoot.notes.length > 0) ? String(shellRoot.notes.length) : ""
+    }
+
+    // ---- Quick action pills: DND + Clear all ----
+    Row {
+        width: parent.width; spacing: 6
+        Rectangle {
+            readonly property bool sil: !!(shellRoot && shellRoot.silenced)
+            height: 30; radius: 15
+            width: (shellRoot && shellRoot.notes.length > 0) ? (parent.width - 6) / 2 : parent.width
+            color: sil ? Tok.warnWash : (dndMa.containsMouse ? Tok.pillBg : Tok.wellFill)
+            Behavior on color { ColorAnimation { duration: Tok.mFast } }
+            Row {
+                anchors.centerIn: parent; spacing: 5
+                Sym { anchors.verticalCenter: parent.verticalCenter; text: parent.parent.sil ? "do_not_disturb_on" : "do_not_disturb_off"; sz: 15; color: parent.parent.sil ? Tok.warn : Tok.ink2 }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (shellRoot && shellRoot.quietNow && !shellRoot.dnd) ? "Quiet mode" : (parent.parent.sil ? "DND on" : "Do not disturb")
+                    color: parent.parent.sil ? Tok.warn : Tok.ink; font.pixelSize: 12; font.family: Tok.sans; font.weight: Font.Medium
                 }
-                MouseArea { id: dndMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.toggleSilence() }
             }
-            // Clear all
-            Rectangle {
+            MouseArea { id: dndMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.toggleSilence() }
+        }
+        Rectangle {
+            visible: !!(shellRoot && shellRoot.notes.length > 0)
+            height: 30; radius: 15; width: (parent.width - 6) / 2
+            color: clrMa.containsMouse ? Tok.critWash : Tok.wellFill
+            Behavior on color { ColorAnimation { duration: Tok.mFast } }
+            Row {
+                anchors.centerIn: parent; spacing: 5
+                Sym { anchors.verticalCenter: parent.verticalCenter; text: "clear_all"; sz: 15; color: clrMa.containsMouse ? Tok.crit : Tok.ink2 }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "Clear all"; color: clrMa.containsMouse ? Tok.crit : Tok.ink; font.pixelSize: 12; font.family: Tok.sans; font.weight: Font.Medium }
+            }
+            MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.noteClear() }
+        }
+    }
+
+    // ---- Harbor 2.0: Searchable notification history ----
+    Rectangle {
+        visible: !!(shellRoot && shellRoot.notes.length > 0)
+        width: parent.width; height: 32; radius: 16
+        color: Tok.wellFill
+        border.width: searchInput.activeFocus ? 1 : 0
+        border.color: Tok.alpha(Tok.accent, 0.55)
+        Row {
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 10; rightMargin: 8 }
+            spacing: 6
+            Sym { anchors.verticalCenter: parent.verticalCenter; text: "search"; sz: 15; color: searchInput.activeFocus ? Tok.accent : Tok.ink3 }
+            Item {
+                width: parent.width - 42; height: 22; anchors.verticalCenter: parent.verticalCenter; clip: true
+                TextInput {
+                    id: searchInput
+                    anchors.fill: parent
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Tok.ink
+                    selectionColor: Tok.primaryContainer
+                    selectedTextColor: Tok.containerInk
+                    font.pixelSize: 12; font.family: Tok.sans
+                    text: shellRoot ? shellRoot.notifQuery : ""
+                    onTextChanged: if (shellRoot && shellRoot.notifQuery !== text) shellRoot.notifQuery = text
+                    Keys.onEscapePressed: { text = ""; focus = false }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: searchInput.text === ""
+                    text: "Search notifications…"
+                    color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans
+                }
+            }
+            Sym {
+                visible: searchInput.text !== ""
                 anchors.verticalCenter: parent.verticalCenter
-                visible: !!(shellRoot && shellRoot.notes.length > 0)
-                width: clrTxt.implicitWidth + 16; height: 22; radius: Tok.r
-                color: clrMa.containsMouse ? Tok.critWash : Tok.surface
-                border.width: 1; border.color: clrMa.containsMouse ? Tok.crit : Tok.rule
-                Text { id: clrTxt; anchors.centerIn: parent; text: "Clear all"; color: clrMa.containsMouse ? Tok.crit : Tok.ink2; font.pixelSize: 11; font.family: Tok.sans }
-                MouseArea { id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.noteClear() }
+                text: "close"; sz: 14; color: Tok.ink3
+                MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor; onClicked: { searchInput.text = ""; if (shellRoot) shellRoot.notifQuery = "" } }
             }
         }
     }
 
-    Rectangle { width: parent.width; height: 1; color: Tok.rule }
-    Item { height: 2; width: 1 }
-
-    // ---- Muted apps chips ----
+    // ---- Muted & Priority filter chips ----
     Column {
-        width: parent.width; spacing: 5; visible: !!(shellRoot && shellRoot.mutedApps.length > 0)
-        Text { text: "Muted apps"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+        width: parent.width; spacing: 4; visible: !!(shellRoot && shellRoot.mutedApps.length > 0)
+        DropSection { text: "Muted apps" }
         Flow {
             width: parent.width; spacing: 5
             Repeater {
                 model: shellRoot ? shellRoot.mutedApps : []
                 delegate: Rectangle {
                     required property var modelData
-                    height: 20; radius: Tok.r; width: mchip.implicitWidth + 16
-                    color: mchMa.containsMouse ? Tok.alpha(Tok.warn, 0.22) : Tok.alpha(Tok.warn, 0.13)
-                    border.width: 1; border.color: Tok.alpha(Tok.warn, 0.35)
+                    height: 24; radius: 12; width: mchip.implicitWidth + 16
+                    color: Tok.warnWash
                     Row {
                         id: mchip; anchors.centerIn: parent; spacing: 4
-                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "notifications_off"; sz: 11; color: Tok.warn }
-                        Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; color: Tok.ink2; font.pixelSize: 11; font.family: Tok.sans }
-                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "close"; sz: 11; color: Tok.ink3 }
+                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "notifications_off"; sz: 12; color: Tok.warn }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; color: Tok.ink; font.pixelSize: 11; font.family: Tok.sans }
+                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "close"; sz: 12; color: Tok.ink3 }
                     }
-                    MouseArea { id: mchMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.toggleMute(modelData) }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.toggleMute(modelData) }
                 }
             }
         }
-        Rectangle { width: parent.width; height: 1; color: Tok.rule }
     }
 
-    // ---- Priority apps (bypass DND) chips ----
     Column {
-        width: parent.width; spacing: 5; visible: !!(shellRoot && shellRoot.priorityApps.length > 0)
-        Text { text: "Priority · bypass DND"; color: Tok.ink3; font.pixelSize: 11; font.family: Tok.sans }
+        width: parent.width; spacing: 4; visible: !!(shellRoot && shellRoot.priorityApps.length > 0)
+        DropSection { text: "Priority · bypass DND" }
         Flow {
             width: parent.width; spacing: 5
             Repeater {
                 model: shellRoot ? shellRoot.priorityApps : []
                 delegate: Rectangle {
                     required property var modelData
-                    height: 20; radius: Tok.r; width: pchip.implicitWidth + 16
-                    color: pchMa.containsMouse ? Tok.alpha(Tok.accent, 0.24) : Tok.alpha(Tok.accent, 0.14)
-                    border.width: 1; border.color: Tok.alpha(Tok.accent, 0.45)
+                    height: 24; radius: 12; width: pchip.implicitWidth + 16
+                    color: Tok.pillBg
                     Row {
                         id: pchip; anchors.centerIn: parent; spacing: 4
-                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "star"; sz: 11; color: Tok.accent }
+                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "star"; sz: 12; color: Tok.accent }
                         Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; color: Tok.ink; font.pixelSize: 11; font.family: Tok.sans }
-                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "close"; sz: 11; color: Tok.ink3 }
+                        Sym { anchors.verticalCenter: parent.verticalCenter; text: "close"; sz: 12; color: Tok.ink3 }
                     }
-                    MouseArea { id: pchMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.togglePriority(modelData) }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.togglePriority(modelData) }
                 }
             }
         }
-        Rectangle { width: parent.width; height: 1; color: Tok.rule }
     }
 
     // ---- Undo banner ----
     Rectangle {
         visible: !!(shellRoot && shellRoot.noteUndo)
-        width: parent.width; height: 32; radius: Tok.r
-        color: Tok.alpha(Tok.ink, 0.06)
+        width: parent.width; height: 34; radius: Tok.rRow; color: Tok.primaryContainer
         Text {
             anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
             text: (shellRoot && shellRoot.noteUndo) ? shellRoot.noteUndo.label : ""
-            color: Tok.ink2; font.pixelSize: 11; font.family: Tok.sans
+            color: Tok.containerInk; font.pixelSize: 12; font.family: Tok.sans
         }
         Text {
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-            text: "Undo"; color: Tok.accent; font.pixelSize: 11; font.family: Tok.sans; font.weight: Font.DemiBold
+            text: "Undo"; color: Tok.accent; font.pixelSize: 12; font.family: Tok.sans; font.weight: Font.Bold
             MouseArea { anchors.fill: parent; anchors.margins: -8; cursorShape: Qt.PointingHandCursor; onClicked: if (shellRoot) shellRoot.noteUndoNow() }
         }
     }
 
-    Text {
+    // ---- Empty state pod ----
+    Rectangle {
         visible: !!(shellRoot && shellRoot.notes.length === 0)
-        text: "No notifications"; color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans; topPadding: 4
+        width: parent.width; height: 84; radius: Tok.rPod; color: Tok.wellFill
+        Column {
+            anchors.centerIn: parent; spacing: 6
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 36; height: 36; radius: 13; color: Tok.primaryContainer
+                Sym { anchors.centerIn: parent; text: "done_all"; sz: 19; color: Tok.accent }
+            }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; text: "All caught up"; color: Tok.ink2; font.pixelSize: 12; font.family: Tok.sans; font.weight: Font.Medium }
+        }
     }
 
     // ---- Grouped notification list ----
@@ -144,7 +190,7 @@ Column {
         boundsBehavior: Flickable.StopAtBounds
         visible: !!(shellRoot && shellRoot.notes.length > 0)
         focus: nd.shown
-        Keys.onPressed: (e) => {
+        Keys.onPressed: e => {
             if (!shellRoot) return;
             var n = shellRoot.noteGroups.length, c = shellRoot.notifCursor;
             if (e.key === Qt.Key_Z && (e.modifiers & Qt.ControlModifier)) { shellRoot.noteUndoNow(); e.accepted = true; return }
@@ -188,6 +234,7 @@ Column {
                     onMute: shellRoot.toggleMute(modelData.app)
                     onPrioritize: shellRoot.togglePriority(modelData.app)
                     onInvoke: (k, i) => shellRoot.noteInvoke(k, i)
+                    onCopyOtp: code => shellRoot.copyOtp(code, 0)
                 }
             }
         }

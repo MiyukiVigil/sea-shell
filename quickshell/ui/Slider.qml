@@ -14,25 +14,28 @@ Item {
     Rectangle {
         id: track
         anchors.verticalCenter: parent.verticalCenter
-        width: parent.width; height: 4; radius: 2
-        color: Tok.light ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.14)
+        width: parent.width; height: 8; radius: 4
+        color: Tok.track
         Rectangle {
-            width: Math.max(4, track.width * sl.clamp(sl.value))
-            height: parent.height; radius: 2
+            width: Math.max(8, track.width * sl.clamp(sl.value))
+            height: parent.height; radius: 4
             color: sl.fill
         }
     }
 
     Rectangle {
         id: thumb
-        width: 16; height: 16; radius: 8
-        scale: slMa.pressed ? 1.08 : 1.0
+        width: 18; height: 18; radius: 9
+        scale: slMa.pressed ? 1.12 : 1.0
         Behavior on scale { NumberAnimation { duration: Tok.mMicro; easing.type: Easing.OutCubic } }
-        color: "#ffffff"
-        border.width: 1
-        border.color: slMa.pressed ? sl.fill : Qt.rgba(0, 0, 0, Tok.light ? 0.18 : 0.35)
+        color: sl.fill
         anchors.verticalCenter: parent.verticalCenter
         x: Math.max(0, Math.min(sl.width - width, (sl.width - width) * sl.clamp(sl.value)))
+        Rectangle {
+            anchors.centerIn: parent
+            width: 8; height: 8; radius: 4
+            color: Tok.accentInk
+        }
     }
 
     MouseArea {

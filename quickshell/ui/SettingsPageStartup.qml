@@ -243,10 +243,12 @@ ColumnLayout {
                         ColumnLayout {
                             Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
                             Text {
+                                Layout.fillWidth: true; elide: Text.ElideRight
                                 text: svcRow.modelData.label
                                 color: Tok.ink; font.pixelSize: 13; font.family: Tok.sans; font.weight: 500
                             }
                             Text {
+                                Layout.fillWidth: true; elide: Text.ElideRight
                                 text: svcRow.modelData.unit + "  ·  " + svcRow.modelData.state + " (" + svcRow.modelData.preset + ")"
                                 color: Tok.ink3; font.pixelSize: 11; font.family: Tok.mono
                             }

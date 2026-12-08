@@ -46,11 +46,18 @@ still a wallpaper you can pick.
 """
 from __future__ import annotations
 
+import colorsys
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
+
+try:
+    from PIL import Image as _PILImage
+except Exception:
+    _PILImage = None
 
 STILL = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".jxl")
 MOTION = (".mp4", ".webm", ".gif", ".mkv", ".mov")
@@ -187,24 +194,80 @@ def poster(path, rel=""):
     return ""
 
 
-def load_cache():
-    """{(path, mtime, bytes): (w, h, poster, ms)} — anything malformed is simply dropped.
+DEPTH_DIR = os.path.join(CACHE, "depth")
 
-    Which is also the upgrade path: a cache written before `ms` existed has six fields,
-    fails the length check, and is re-probed. Posters are keyed by filename on disk and
-    survive, so the upgrade costs one ffprobe per file and no ffmpeg at all.
-    """
+
+def has_depth_mask(path):
+    """True if a depth foreground mask exists beside the wallpaper or in depth cache."""
+    base, _ = os.path.splitext(path)
+    if os.path.isfile(base + ".mask.png"):
+        return True
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        real = path
+    h = hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return os.path.isfile(os.path.join(DEPTH_DIR, f"{stem}-{h}.mask.png"))
+
+
+def extract_swatches(img_path, count=5):
+    """Extract 5 crisp, diverse hex colour swatches via fast Pillow octree quantize (~2ms once)."""
+    if not _PILImage or not img_path or not os.path.isfile(img_path):
+        return ""
+    try:
+        with _PILImage.open(img_path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((48, 48))
+            q = im.quantize(colors=12, method=_PILImage.Quantize.FASTOCTREE)
+            pal = q.getpalette() or []
+            counts = q.getcolors(maxcolors=256) or []
+        cands = []
+        total = sum(n for n, _ in counts) or 1
+        for n, idx in counts:
+            base = idx * 3
+            if base + 2 >= len(pal):
+                continue
+            r, g, b = pal[base], pal[base + 1], pal[base + 2]
+            _h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+            # Prefer visible, non-muddy colours with good chroma while keeping one dark/light anchor
+            score = (n / total) * (0.45 + 1.45 * s) * (0.35 + 0.65 * (1.0 - abs(v - 0.62)))
+            cands.append((score, s, v, (r, g, b)))
+        cands.sort(key=lambda x: x[0], reverse=True)
+        picked = []
+        for _sc, _s, _v, rgb in cands:
+            if all(abs(rgb[0] - p[0]) + abs(rgb[1] - p[1]) + abs(rgb[2] - p[2]) >= 68 for p in picked):
+                picked.append(rgb)
+                if len(picked) >= count:
+                    break
+        if len(picked) < count:
+            for _sc, _s, _v, rgb in cands:
+                if rgb not in picked:
+                    picked.append(rgb)
+                    if len(picked) >= count:
+                        break
+        return ",".join(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in picked)
+    except Exception:
+        return ""
+
+
+def load_cache():
+    """{(path, mtime, bytes): (w, h, poster, ms, swatches)} — anything malformed is simply dropped."""
     out = {}
     try:
         with open(INDEX, encoding="utf-8") as fh:
             for line in fh:
                 f = line.rstrip("\n").split("\t")
-                if len(f) != 7:
-                    continue
-                try:
-                    out[(f[0], int(f[1]), int(f[2]))] = (int(f[3]), int(f[4]), f[5], int(f[6]))
-                except ValueError:
-                    continue
+                if len(f) == 7:
+                    try:
+                        out[(f[0], int(f[1]), int(f[2]))] = (int(f[3]), int(f[4]), f[5], int(f[6]), "")
+                    except ValueError:
+                        continue
+                elif len(f) >= 8:
+                    try:
+                        out[(f[0], int(f[1]), int(f[2]))] = (int(f[3]), int(f[4]), f[5], int(f[6]), f[7])
+                    except ValueError:
+                        continue
     except OSError:
         pass
     return out
@@ -217,7 +280,7 @@ def save_cache(rows):
         with open(tmp, "w", encoding="utf-8") as fh:
             for key, val in rows.items():
                 fh.write("\t".join([key[0], str(key[1]), str(key[2]),
-                                    str(val[0]), str(val[1]), val[2], str(val[3])]) + "\n")
+                                    str(val[0]), str(val[1]), val[2], str(val[3]), val[4]]) + "\n")
         os.replace(tmp, INDEX)
     except OSError:
         pass
@@ -344,9 +407,12 @@ def main():
         hit = cache.get(key)
         if hit is None:
             w, h, ms = probe(path)
-            # ffprobe hands a still a duration too — a lone JPEG comes back as 40 ms of
-            # single-frame "video". Only a moving wallpaper has a length worth reporting.
-            hit = (w, h, poster(path, rel), ms) if ext in MOTION else (w, h, "", 0)
+            pimg = poster(path, rel) if ext in MOTION else ""
+            sw = extract_swatches(pimg if ext in MOTION else path)
+            hit = (w, h, pimg, ms, sw) if ext in MOTION else (w, h, "", 0, sw)
+        elif not hit[4]:
+            sw = extract_swatches(hit[2] if ext in MOTION else path)
+            hit = (hit[0], hit[1], hit[2], hit[3], sw)
         fresh[key] = hit
         # The native-resolution still. Extracted in the same pass as the poster rather than on
         # demand: both are one ffmpeg call, the second one only happens once per file ever, and
@@ -358,8 +424,9 @@ def main():
             # so the sweep has to be told about it explicitly or it collects one every
             # fortnight and re-extracts it on the next fullscreen window.
             keep.add(full_name(path, rel))
+        depth = "1" if has_depth_mask(path) else ""
         print("\t".join([path, str(key[2]), str(hit[0]), str(hit[1]),
-                         hit[2], str(hit[3]), rel, str(key[1]), full]))
+                         hit[2], str(hit[3]), rel, str(key[1]), full, hit[4], depth]))
 
     save_cache(fresh)
     sweep(keep)

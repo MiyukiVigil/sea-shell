@@ -13,19 +13,24 @@ Rectangle {
     property int badge: 0
     property int destination: -1
     readonly property bool edgeToEdge: true
+    readonly property var _glide: (parent && parent._glide) ? parent._glide
+        : (parent && parent.parent && parent.parent._glide) ? parent.parent._glide
+        : (parent && parent.parent && parent.parent.parent && parent.parent.parent._glide) ? parent.parent.parent._glide : null
     signal activated()
 
     Layout.fillWidth: true
     implicitHeight: subtitle !== "" ? 54 : 44
-    radius: 8
+    radius: Tok.rRow
     activeFocusOnTab: true
-    color: navMa.pressed ? Qt.rgba(Tok.ink.r, Tok.ink.g, Tok.ink.b, 0.08)
-         : (navMa.containsMouse || nav.activeFocus ? root.rowHover : "transparent")
+    color: navMa.pressed ? Tok.podFill
+         : (nav.activeFocus ? root.rowHover
+         : (nav._glide ? "transparent" : (navMa.containsMouse ? root.rowHover : "transparent")))
     border.width: nav.activeFocus ? 1 : 0
-    border.color: Tok.accent
-    Behavior on color { ColorAnimation { duration: Tok.mMicro } }
+    border.color: Tok.alpha(Tok.accent, 0.55)
+    Behavior on color { ColorAnimation { duration: Tok.mFast } }
 
     function trigger() {
+        if (nav._glide) nav._glide.reset();
         if (nav.destination >= 0) root.showTab(nav.destination);
         nav.activated();
     }
@@ -100,6 +105,8 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: if (nav._glide) nav._glide.track(nav)
+        onExited: if (nav._glide) nav._glide.leave(nav)
         onClicked: nav.trigger()
     }
 }

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell.Widgets
 
 // ---- the shelf a cartridge is picked off ----
 // Only while a slot is armed. A row of every wallpaper you own, permanently on display
@@ -38,13 +39,13 @@ Rectangle {
         spacing: 8
         clip: true
         model: root.wpIndex
-        delegate: Rectangle {
+        delegate: ClippingRectangle {
             id: shelfItem
             required property var modelData
             readonly property bool isChosen: sh.chosen === modelData.path
             width: 132; height: shelfList.height
             radius: Tok.rSmall
-            clip: true
+            contentUnderBorder: true
             color: Tok.bg
             border.width: shelfItem.isChosen ? 2 : 1
             border.color: shelfItem.isChosen ? Tok.accent

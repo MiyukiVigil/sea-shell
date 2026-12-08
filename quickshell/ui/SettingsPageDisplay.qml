@@ -1,10 +1,52 @@
 // Settings → Display. Built the first time it is opened; see PageLoader in settings.qml.
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
 
 ColumnLayout {
+    id: dispPage
     property int tabIdx: 1
     visible: root.tab === 1; Layout.fillWidth: true; spacing: 14
+
+    readonly property string atmoScript: Quickshell.env("HOME") + "/.config/quickshell/sea-shell/sea-atmosphere.py"
+    property string atmoPreset: "off"
+    property bool ddcAvailable: false
+    property string ddcReason: ""
+    property var ddcDisplays: []
+    property bool ddcScanning: false
+
+    Process {
+        id: atmoStatProc
+        running: dispPage.visible
+        command: ["python3", dispPage.atmoScript, "status"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try { var j = JSON.parse(text.trim() || "{}"); if (j.preset) dispPage.atmoPreset = "" + j.preset; } catch (e) {}
+            }
+        }
+    }
+    Process {
+        id: ddcScanProc
+        command: ["python3", dispPage.atmoScript, "ddc-list"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                dispPage.ddcScanning = false;
+                try {
+                    var j = JSON.parse(text.trim() || "{}");
+                    dispPage.ddcAvailable = !!j.available;
+                    dispPage.ddcReason = j.reason || "";
+                    dispPage.ddcDisplays = j.displays || [];
+                } catch (e) {}
+            }
+        }
+    }
+    function scanDdc() {
+        if (ddcScanProc.running) return;
+        dispPage.ddcScanning = true;
+        ddcScanProc.running = true;
+    }
+    onVisibleChanged: if (visible) { atmoStatProc.running = true; if (ddcDisplays.length === 0 && !ddcReason) scanDdc(); }
 
     MacHeaderCard {
         icon: "monitor"
@@ -228,4 +270,78 @@ ColumnLayout {
         onMoved: (v) => { root.apNightTemp = Math.round((6000 - v * 3500) / 100) * 100; root.saveAppearance() } }
     Text { text: "Lower is warmer. Needs the hyprsunset package, which the installer includes."
         color: theme.faint; font.pixelSize: 11; font.family: Tok.sans; Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; wrapMode: Text.WordWrap }
+
+    // ---- atmosphere shader studio ----
+    Section { title: "Atmosphere shaders"; icon: "auto_awesome" }
+    Text {
+        text: "Live Hyprland GLSL screen shaders — zero extra packages, applied instantly across all displays."
+        color: theme.faint; font.pixelSize: 11; font.family: Tok.sans; Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; wrapMode: Text.WordWrap
+    }
+    Flow {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 7
+        Repeater {
+            model: [
+                { k: "off",        l: "Off",         i: "visibility" },
+                { k: "sunset",     l: "Sunset",      i: "wb_twilight" },
+                { k: "tide",       l: "Tide mist",   i: "waves" },
+                { k: "paper",      l: "Paper E-Ink", i: "menu_book" },
+                { k: "colorblind", l: "Color assist",i: "contrast" },
+                { k: "crt",        l: "Retro CRT",   i: "tv" }
+            ]
+            delegate: Chip {
+                required property var modelData
+                label: modelData.l; icon: modelData.i; on: dispPage.atmoPreset === modelData.k
+                onPicked: {
+                    dispPage.atmoPreset = modelData.k;
+                    Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "atmosphere", "set", modelData.k]);
+                }
+            }
+        }
+    }
+
+    // ---- external monitors (DDC/CI hardware brightness & contrast) ----
+    Section { title: "External monitors (DDC/CI)"; icon: "desktop_windows" }
+    RowLayout {
+        Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; spacing: 8
+        Text {
+            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: theme.faint; font.pixelSize: 11; font.family: Tok.sans
+            text: dispPage.ddcScanning ? "Probing DDC/CI displays…"
+                : (!dispPage.ddcAvailable ? (dispPage.ddcReason || "Install ddcutil to control external monitor hardware brightness")
+                : (dispPage.ddcDisplays.length > 0 ? (dispPage.ddcDisplays.length + " external display(s) ready") : "No DDC/CI external displays detected"))
+        }
+        AccentBtn {
+            Layout.fillWidth: false; implicitWidth: 96; implicitHeight: 30
+            icon: "refresh"; label: dispPage.ddcScanning ? "…" : "Rescan"
+            onClicked: dispPage.scanDdc()
+        }
+    }
+    Repeater {
+        model: dispPage.ddcDisplays
+        delegate: ColumnLayout {
+            required property var modelData
+            property int brVal: modelData.brightness >= 0 ? modelData.brightness : 50
+            property int ctVal: modelData.contrast >= 0 ? modelData.contrast : 50
+            Layout.fillWidth: true; spacing: 6
+            Text {
+                text: (modelData.name || ("Display i2c-" + modelData.bus)) + "  ·  bus " + modelData.bus
+                color: Tok.ink; font.pixelSize: 12; font.weight: Font.DemiBold; font.family: Tok.sans; Layout.leftMargin: 14
+            }
+            SliderRow {
+                icon: "brightness_6"; label: "Brightness"; tint: theme.frost
+                value: parent.brVal / 100; readout: parent.brVal + "%"
+                onMoved: (v) => {
+                    var p = Math.round(v * 100); parent.brVal = p;
+                    Quickshell.execDetached(["python3", dispPage.atmoScript, "ddc-set", "" + modelData.bus, "" + p, "-"]);
+                }
+            }
+            SliderRow {
+                icon: "contrast"; label: "Contrast"; tint: Tok.seaTone
+                value: parent.ctVal / 100; readout: parent.ctVal + "%"
+                onMoved: (v) => {
+                    var p = Math.round(v * 100); parent.ctVal = p;
+                    Quickshell.execDetached(["python3", dispPage.atmoScript, "ddc-set", "" + modelData.bus, "-", "" + p]);
+                }
+            }
+        }
+    }
 }

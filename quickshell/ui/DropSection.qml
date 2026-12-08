@@ -1,7 +1,6 @@
 import QtQuick
 
-// A label over a group of rows in a bar dropdown ("Devices", "Output", "Power profile"), with
-// an optional count or note on the right. A rule above it when it starts a new part of the card.
+// Tok v2 dropdown section label with optional trailing tonal note/count pill.
 Column {
     id: s
     property string text: ""
@@ -9,14 +8,21 @@ Column {
     property bool rule: false
     width: parent ? parent.width : 280
     spacing: 0
+
     Item { width: 1; height: s.rule ? 6 : 2 }
-    Rectangle { visible: s.rule; width: parent.width; height: 1; color: Tok.alpha(Tok.ink, 0.08) }
-    Item { width: 1; height: s.rule ? 8 : 0 }
+    Rectangle { visible: s.rule; width: parent.width; height: 1; color: Tok.hairline }
+    Item { width: 1; height: s.rule ? 6 : 0 }
     Item {
-        width: parent.width; height: 20
-        Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-            text: s.text; color: Tok.ink3; font.family: Tok.sans; font.pixelSize: 11; font.weight: Font.DemiBold }
-        Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-            visible: s.note !== ""; text: s.note; color: Tok.ink3; font.family: Tok.sans; font.pixelSize: 11 }
+        width: parent.width; height: 22
+        Text {
+            anchors.left: parent.left; anchors.leftMargin: 2; anchors.verticalCenter: parent.verticalCenter
+            text: s.text; color: Tok.ink3
+            font.family: Tok.sans; font.pixelSize: 11; font.weight: Font.DemiBold
+        }
+        Text {
+            anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+            visible: s.note !== ""; text: s.note; color: Tok.ink3
+            font.family: Tok.sans; font.pixelSize: 10; font.features: { "tnum": 1 }
+        }
     }
 }

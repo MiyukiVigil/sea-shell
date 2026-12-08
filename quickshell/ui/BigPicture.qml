@@ -14,9 +14,15 @@ Scope {
     property bool shown: false
     property var cfg: ({ screen: "auto", other: "black", home: true })
     property var pads: []
+    property bool recordingActive: false
+    property string recordingTime: "00:00"
     // The gaming session (gaming.qml): this is the whole screen, and there is no desktop behind it.
     property bool session: false
     signal setCfg(var patch)
+    signal gamepadCmd(string cmd)
+    signal openQamRequested()
+    function feedPadState(st) { scene.feedPadState(st) }
+    function say(text) { scene.say(text) }
 
     function nameOf(s) { return s ? "" + s.name : ""; }
     // A plugged-in screen unless told otherwise: that is the TV or the monitor at the desk.
@@ -71,11 +77,15 @@ Scope {
             focus: true
             cfg: root.cfg
             pads: root.pads
+            recordingActive: root.recordingActive
+            recordingTime: root.recordingTime
             session: root.session
             screenName: root.nameOf(root.target)
             screenChoices: Quickshell.screens.map(root.nameOf)
             onSetCfg: patch => root.setCfg(patch)
-            onExited: root.shown = false
+            onGamepadCmd: cmd => root.gamepadCmd(cmd)
+            onOpenQamRequested: root.openQamRequested()
+            onExited: { root.gamepadCmd("inspect off"); root.shown = false }
         }
     }
 

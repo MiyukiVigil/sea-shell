@@ -12,6 +12,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
+import Quickshell.Widgets
 import QtQuick
 
 Scope {
@@ -135,7 +136,7 @@ Scope {
             Glass {
                 id: card
                 anchors.centerIn: parent
-                radius: Tok.rCard
+                radius: Tok.rDrop
                 readonly property int tileW: 216
                 readonly property int tileH: 158
                 // As many tiles as fit in 86% of the screen, capped at the window count. Depends
@@ -148,6 +149,7 @@ Scope {
                 height: inner.implicitHeight + Tok.s3 * 2
                 scale: swWin.ui * card.fit * (card.ready ? 1 : 0.97)
                 opacity: card.ready ? 1 : 0
+                layer.enabled: opacity > 0 && opacity < 1
                 property bool ready: false
                 Component.onCompleted: card.ready = true
                 Behavior on opacity { NumberAnimation { duration: Tok.mFast; easing.type: Tok.mEase } }
@@ -174,10 +176,10 @@ Scope {
                                 readonly property string title: "" + ((modelData.lastIpcObject && (modelData.lastIpcObject.title || modelData.lastIpcObject.class))
                                                                       || (modelData.wayland && (modelData.wayland.title || modelData.wayland.appId)) || "Window")
                                 width: card.tileW; height: card.tileH
-                                radius: Tok.r + 4
-                                color: tile.sel ? Tok.alpha(Tok.accent, 0.20)
-                                                : (tileMa.containsMouse ? Tok.alpha(Tok.ink, 0.06) : "transparent")
-                                border.width: tile.sel ? 2 : 0
+                                radius: Tok.rPod
+                                color: tile.sel ? Tok.primaryContainer
+                                                : (tileMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                                border.width: tile.sel ? 1.5 : 0
                                 border.color: Tok.accent
                                 Behavior on color { ColorAnimation { duration: Tok.mMicro } }
 
@@ -200,10 +202,10 @@ Scope {
                                         color: tile.sel ? Tok.ink : Tok.ink2
                                     }
                                 }
-                                Rectangle {
+                                ClippingRectangle {
                                     anchors { top: tileHead.bottom; left: parent.left; right: parent.right; bottom: parent.bottom
                                               topMargin: Tok.s2 - 1; leftMargin: Tok.s2; rightMargin: Tok.s2; bottomMargin: Tok.s2 }
-                                    radius: Tok.r; clip: true
+                                    radius: Tok.r
                                     color: Tok.alpha(Tok.ink, 0.06)
                                     ScreencopyView {
                                         id: thumb
@@ -239,9 +241,12 @@ Scope {
                                     anchors { top: parent.top; right: parent.right; margins: Tok.s1 + 2 }
                                     width: 22; height: 22; radius: 11
                                     visible: tileMa.containsMouse || crossMa.containsMouse
-                                    color: crossMa.containsMouse ? Tok.crit : Tok.alpha(Tok.ink, 0.10)
-                                    IndText { anchors.centerIn: parent; text: "×"; sz: 15
-                                              color: crossMa.containsMouse ? "white" : Tok.ink }
+                                    color: crossMa.containsMouse ? Tok.crit : Tok.surfHigh
+                                    Text {
+                                        anchors.centerIn: parent; text: "close"
+                                        font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 })
+                                        font.pixelSize: 13; color: crossMa.containsMouse ? "#ffffff" : Tok.ink
+                                    }
                                     MouseArea { id: crossMa; anchors.fill: parent; hoverEnabled: true
                                                 cursorShape: Qt.PointingHandCursor; onClicked: sw.closeWin(tile.modelData) }
                                 }

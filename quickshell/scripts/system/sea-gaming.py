@@ -25,11 +25,20 @@ DEFAULT_PROFILE = {
     'gamemode': True,
     'game_mode_on_play': True,
     'mangohud': False,
+    'mh_silent': False,     # run MangoHud with no_display + autostart_log=1 for invisible FPS stats
     # Empty leaves ~/.config/MangoHud/MangoHud.conf in charge. Set values override it per launch.
-    'mh_fps': '',       # '' | '0' | '60' | '120' | '144'
-    'mh_look': '',      # '' | 'fps' | 'compact' | 'full'
-    'mh_corner': '',    # '' | top-left | top-right | bottom-left | bottom-right
+    'mh_fps': '',           # '' | '0' | '40' | '60' | '90' | '120' | '144'
+    'mh_look': '',          # '' | 'fps' | 'compact' | 'full'
+    'mh_corner': '',        # '' | top-left | top-right | bottom-left | bottom-right
     'gamescope': '',
+    'runner': '',           # '' = launcher default; else compat tool id (dwproton, proton-cachyos-slr, etc.)
+    'nvidia_prime': False,  # __NV_PRIME_RENDER_OFFLOAD=1 + __GLX_VENDOR_LIBRARY_NAME=nvidia
+    'nvidia_low_latency': False,  # __GL_MaxFramesAllowed=1 + shader cache size boost
+    'gm_tier': '',          # '' = inherit | 'off' | 'standard' | 'ultra'
+    'fan_mode': '',         # '' = inherit | 'auto' | 'quiet' | 'max'
+    'power_profile': '',    # '' = inherit | 'power-saver' | 'balanced' | 'performance'
+    'gm_vrr': '',           # '' = inherit | 'on' | 'off'
+    'paddles': {},          # per-game GL/GR/C overrides: {'gl': ..., 'gr': ..., 'c': ...}
     'env': {},
 }
 TWINTAIL_PREFIX = 'twintail:'
@@ -39,6 +48,7 @@ HEROIC_PREFIX = 'heroic:'
 HEROIC_FLATPAK = 'com.heroicgameslauncher.hgl'
 PRISM_PREFIX = 'prism:'
 PRISM_FLATPAK = 'org.prismlauncher.PrismLauncher'
+EMU_PREFIX = 'emu:'
 MAX_ART_BYTES = 40 * 1024 * 1024
 MH_LOOKS = {
     'fps': 'fps_only,font_size=28,background_alpha=0.45,round_corners=8',
@@ -48,16 +58,17 @@ MH_LOOKS = {
 MH_CORNERS = ('top-left', 'top-right', 'bottom-left', 'bottom-right')
 
 
-def _mangohud_config(prof: dict) -> str:
+def _mangohud_config(prof: dict, silent: bool = False) -> str:
     """read_cfg first so MangoHud.conf applies, then the profile overrides, then the log folder."""
     log_dir = CFG / 'mangohud-logs'
     parts = ['read_cfg']
-    look = str(prof.get('mh_look') or '')
-    if look in MH_LOOKS:
-        parts.append(MH_LOOKS[look])
-    corner = str(prof.get('mh_corner') or '')
-    if corner in MH_CORNERS:
-        parts.append(f'position={corner}')
+    if not silent:
+        look = str(prof.get('mh_look') or '')
+        if look in MH_LOOKS:
+            parts.append(MH_LOOKS[look])
+        corner = str(prof.get('mh_corner') or '')
+        if corner in MH_CORNERS:
+            parts.append(f'position={corner}')
     fps = str(prof.get('mh_fps') or '')
     if fps == '0':
         parts.append('fps_limit=0')
@@ -65,6 +76,10 @@ def _mangohud_config(prof: dict) -> str:
         parts.append(f'fps_limit={fps},0')
         parts.append('toggle_fps_limit=Shift_L+F1')
     parts.append(f'output_folder={log_dir}')
+    parts.append('autostart_log=1')
+    parts.append('log_interval=250')
+    if silent:
+        parts.append('no_display')
     return ','.join(parts)
 
 
@@ -236,10 +251,21 @@ def profile_for(appid: str) -> dict:
     for key in DEFAULT_PROFILE:
         if key in override:
             merged[key] = override[key]
+    # External GUI launchers (Heroic, Lutris, Twintail, Prism) must not inherit the global
+    # Steam Gamescope wrapper unless explicitly enabled on that specific game; wrapping a
+    # launcher GUI causes Gamescope WSI swapchain errors on child/host Wayland surfaces.
+    if not str(appid).isdigit() and 'gamescope' not in override:
+        merged['gamescope'] = ''
     if isinstance(override.get('env'), dict):
         merged['env'] = {**dict(merged.get('env') or {}), **override['env']}
+    if isinstance(override.get('paddles'), dict):
+        merged['paddles'] = {**dict(merged.get('paddles') or {}), **override['paddles']}
     if override.get('steam_launch_options'):
         merged['steam_launch_options'] = override['steam_launch_options']
+    if not merged.get('runner') and str(appid).isdigit():
+        cmap = _steam_compat_map()
+        if str(appid) in cmap:
+            merged['runner'] = cmap[str(appid)]
     return merged
 
 
@@ -252,9 +278,15 @@ def profile_patch(appid: str, patch: dict) -> dict:
             merged = {**base, **val}
             # null removes a variable; merging alone could never take one back out.
             cur['env'] = {k: v for k, v in merged.items() if v is not None}
+        elif key == 'paddles' and isinstance(val, dict):
+            base = cur.get('paddles') if isinstance(cur.get('paddles'), dict) else {}
+            merged = {**base, **val}
+            cur['paddles'] = {k: v for k, v in merged.items() if v and v != 'inherit'}
         else:
             cur[key] = val
     _save_profiles(store)
+    if 'runner' in patch:
+        _apply_runner_config(str(appid), str(patch.get('runner') or ''))
     return profile_for(appid)
 
 
@@ -310,13 +342,16 @@ def search_library(query: str, limit: int = 24) -> list[dict]:
 
 
 def _fps_stats_since(since_ts: float) -> dict:
-    """Parse MangoHud CSV logs written under mangohud-logs/ during a session."""
+    """Parse MangoHud CSV (or legacy .log) logs written under mangohud-logs/ during a session."""
     log_dir = CFG / 'mangohud-logs'
     if not log_dir.is_dir():
         return {}
     best_path: Path | None = None
     best_mtime = since_ts
-    for path in log_dir.glob('*.log'):
+    candidates = list(log_dir.glob('*.csv')) + list(log_dir.glob('*.log'))
+    for path in candidates:
+        if path.name.endswith('_summary.csv'):
+            continue
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -327,18 +362,33 @@ def _fps_stats_since(since_ts: float) -> dict:
     if not best_path:
         return {}
     fps_vals: list[float] = []
+    fps_col: int | None = None
+    skip_next_meta = False
     try:
-        for line in best_path.read_text(errors='replace').splitlines():
-            line = line.strip()
-            if not line or line.startswith('#') or 'frametime' in line.lower():
+        for raw in best_path.read_text(errors='replace').splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            if skip_next_meta:
+                skip_next_meta = False
+                continue
+            low = line.lower()
+            if low.startswith('os,cpu,gpu'):
+                skip_next_meta = True
                 continue
             parts = [p.strip() for p in line.split(',')]
-            if len(parts) < 3:
+            if 'fps' in [p.lower() for p in parts] and 'frametime' in low:
+                fps_col = [p.lower() for p in parts].index('fps')
+                continue
+            col = fps_col if fps_col is not None else 2
+            if len(parts) <= col:
                 continue
             try:
-                fps_vals.append(float(parts[2]))
+                val = float(parts[col])
             except ValueError:
                 continue
+            if 0.5 <= val <= 2000.0:
+                fps_vals.append(val)
     except OSError:
         return {}
     if not fps_vals:
@@ -511,14 +561,33 @@ def set_favourite(appid: str, on: bool) -> list[str]:
     return favs
 
 
+def _collections() -> dict[str, str]:
+    data = _read_json(CFG / 'collections.json')
+    return {str(k): str(v) for k, v in data.items() if v} if isinstance(data, dict) else {}
+
+
+def set_collection(appid: str, tag: str) -> dict[str, str]:
+    cols = _collections()
+    t = (tag or '').strip()
+    if t:
+        cols[str(appid)] = t
+    else:
+        cols.pop(str(appid), None)
+    CFG.mkdir(parents=True, exist_ok=True)
+    (CFG / 'collections.json').write_text(json.dumps(cols, indent=2) + '\n')
+    return cols
+
+
 def _apply_recent(games: list[dict], last_sess: dict[str, dict]) -> None:
     now = time.time()
     sessions = _session_seconds_since(now - RECENT_WINDOW)
     growth = _totals_growth(games, now)
     favs = set(_favourites())
+    cols = _collections()
     for g in games:
         aid = g['appid']
         g['favourite'] = aid in favs
+        g['collection'] = cols.get(aid, '')
         g['recent_seconds'] = max(int(g.get('recent_seconds') or 0), sessions.get(aid, 0), growth.get(aid, 0))
         if g.get('last_session') is None:
             g['last_session'] = last_sess.get(aid)
@@ -623,7 +692,10 @@ def library() -> list[dict]:
                 'header': f'https://steamcdn-a.akamaihd.net/steam/apps/{appid}/header.jpg',
                 'capsule': f'https://steamcdn-a.akamaihd.net/steam/apps/{appid}/capsule_616x353.jpg',
             }
-    out = [*games.values(), *_twintail_games(), *_lutris_games(), *_heroic_games(), *_prism_games()]
+    out = [*games.values(), *_twintail_games(), *_lutris_games(), *_heroic_games(), *_prism_games(), *_emulator_games()]
+    for g in out:
+        if g.get('source') != 'steam':
+            g['profile'] = profile_for(g['appid'])
     _apply_art(out)
     _apply_recent(out, last_sess)
     out.sort(key=lambda g: (-g['last_played'], g['name'].lower()))
@@ -958,16 +1030,239 @@ def _twintail_games() -> list[dict]:
     return out
 
 
+def _apply_active_paddles(prof: dict) -> None:
+    """Write per-game GL/GR/C paddle overrides for sea-gamepad.py while this game runs."""
+    ap = CFG / 'active-paddles.json'
+    pads = prof.get('paddles') if isinstance(prof.get('paddles'), dict) else {}
+    clean = {k: str(v) for k, v in pads.items() if k in ('gl', 'gr', 'c') and v and v != 'inherit'}
+    try:
+        if clean:
+            CFG.mkdir(parents=True, exist_ok=True)
+            ap.write_text(json.dumps(clean) + '\n')
+        else:
+            ap.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _clear_active_paddles() -> None:
+    try:
+        (CFG / 'active-paddles.json').unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _apply_game_perf_profile(prof: dict) -> None:
+    """Apply Steam Deck-style per-game performance overrides (fan curve, power profile, VRR)
+    and snapshot prior state into active-perf.json so quitting restores cleanly."""
+    fan = str(prof.get('fan_mode') or '')
+    pwr = str(prof.get('power_profile') or '')
+    vrr = str(prof.get('gm_vrr') or '')
+    if not (fan or pwr or vrr):
+        return
+    snap: dict[str, str] = {}
+    here = Path.home() / '.config/quickshell/sea-shell'
+    if fan in ('auto', 'quiet', 'max') and (here / 'sea-perf.sh').is_file():
+        try:
+            cur = subprocess.check_output(['sh', str(here / 'sea-perf.sh'), 'status'], text=True, timeout=2).strip()
+            if cur in ('auto', 'quiet', 'max'):
+                snap['fan_mode'] = cur
+        except Exception:
+            pass
+        subprocess.Popen(['sh', str(here / 'sea-perf.sh'), fan], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if pwr in ('power-saver', 'balanced', 'performance') and shutil.which('powerprofilesctl'):
+        try:
+            snap['power_profile'] = subprocess.check_output(['powerprofilesctl', 'get'], text=True, timeout=2).strip()
+        except Exception:
+            pass
+        subprocess.Popen(['powerprofilesctl', 'set', pwr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if vrr in ('on', 'off') and shutil.which('hyprctl'):
+        snap['gm_vrr'] = 'on'
+        subprocess.Popen(['hyprctl', 'eval', f'hl.config({{ misc = {{ vrr = {2 if vrr == "on" else 0} }} }})'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if snap:
+        try:
+            CFG.mkdir(parents=True, exist_ok=True)
+            (CFG / 'active-perf.json').write_text(json.dumps(snap) + '\n')
+        except OSError:
+            pass
+
+
+def _restore_game_perf_profile() -> None:
+    ap = CFG / 'active-perf.json'
+    if not ap.is_file():
+        return
+    try:
+        snap = json.loads(ap.read_text())
+    except (OSError, json.JSONDecodeError):
+        snap = {}
+    try:
+        ap.unlink(missing_ok=True)
+    except OSError:
+        pass
+    here = Path.home() / '.config/quickshell/sea-shell'
+    if snap.get('fan_mode') in ('auto', 'quiet', 'max') and (here / 'sea-perf.sh').is_file():
+        subprocess.Popen(['sh', str(here / 'sea-perf.sh'), snap['fan_mode']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if snap.get('power_profile') and shutil.which('powerprofilesctl'):
+        subprocess.Popen(['powerprofilesctl', 'set', snap['power_profile']], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _emulator_games() -> list[dict]:
+    """Auto-discover RetroArch playlist ROMs so console classics appear in BPM & Dashboard."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    pl_dir = Path.home() / '.config/retroarch/playlists'
+    if not pl_dir.is_dir():
+        xdg = os.environ.get('XDG_CONFIG_HOME')
+        if xdg:
+            pl_dir = Path(xdg) / 'retroarch/playlists'
+    if not pl_dir.is_dir():
+        return out
+    thumb_root = pl_dir.parent / 'thumbnails'
+    for pl in sorted(pl_dir.glob('*.lpl')):
+        data = _read_json(pl)
+        if not isinstance(data, dict):
+            continue
+        items = data.get('items') or []
+        sys_name = pl.stem
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            rom_path = str(it.get('path') or '').strip()
+            label = str(it.get('label') or '').strip()
+            core = str(it.get('core_path') or '').strip()
+            if not rom_path or not label:
+                continue
+            rp = Path(rom_path.split('#')[0])
+            if not rp.is_file():
+                continue
+            key = hashlib.sha1(f'{sys_name}:{rom_path}'.encode('utf-8', 'ignore')).hexdigest()[:12]
+            appid = f'{EMU_PREFIX}retroarch:{key}'
+            if appid in seen:
+                continue
+            seen.add(appid)
+            safe_lbl = re.sub(r'[&*/:`<>?\\|]', '_', label)
+            art = ''
+            for sub in ('Named_Boxarts', 'Named_Titles', 'Named_Snaps'):
+                cand = thumb_root / sys_name / sub / f'{safe_lbl}.png'
+                if cand.is_file():
+                    art = cand.as_uri()
+                    break
+            try:
+                sz = rp.stat().st_size
+            except OSError:
+                sz = 0
+            out.append({
+                'appid': appid,
+                'source': 'emulator',
+                'emulator': 'retroarch',
+                'system': sys_name,
+                'rom_path': rom_path,
+                'core_path': core,
+                'name': label,
+                'art': art,
+                'hero': art,
+                'icon': art,
+                'seconds': 0,
+                'recent_seconds': 0,
+                'last_played': 0,
+                'size': sz,
+                'directory': str(rp.parent),
+                'profile': {},
+                'last_session': None,
+            })
+    return out
+
+
+def _launch_emulator(appid: str) -> None:
+    ra = shutil.which('retroarch')
+    if not ra:
+        _notify_launch_error('RetroArch was not found.')
+        raise SystemExit(1)
+    game = next((g for g in _emulator_games() if g['appid'] == appid), None)
+    if not game:
+        _notify_launch_error('Emulator ROM entry not found.')
+        raise SystemExit(1)
+    cmd = [ra]
+    if game.get('core_path') and game['core_path'] != 'DETECT':
+        cmd.extend(['-L', game['core_path']])
+    cmd.append(game['rom_path'])
+    _launch_with_profile(appid, cmd, game['name'])
+
+
+def _runner_path(runner_id: str) -> str:
+    if not runner_id:
+        return ''
+    for r in list_runners():
+        if r['id'] == runner_id:
+            return r.get('path') or ''
+    return ''
+
+
+def _apply_profile_env(prof: dict, env: dict[str, str]) -> tuple[bool, bool]:
+    """Apply MangoHud, NVIDIA Prime/Low-Latency, Runner PROTONPATH, and custom env vars.
+    Returns (use_mangohud, silent_mangohud)."""
+    use_mh = bool(prof.get('mangohud'))
+    silent_mh = (not use_mh) and bool(prof.get('mh_silent'))
+    if use_mh or silent_mh:
+        env['MANGOHUD'] = '1'
+        env['ENABLE_VKBASALT'] = env.get('ENABLE_VKBASALT', '0')
+        log_dir = CFG / 'mangohud-logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        env['MANGOHUD_CONFIG'] = _mangohud_config(prof, silent=silent_mh)
+    if prof.get('nvidia_prime'):
+        env['__NV_PRIME_RENDER_OFFLOAD'] = '1'
+        env['__GLX_VENDOR_LIBRARY_NAME'] = 'nvidia'
+        env['__VK_LAYER_NV_optimus'] = 'NVIDIA_only'
+    if prof.get('nvidia_low_latency'):
+        env['__GL_MaxFramesAllowed'] = '1'
+        env['__GL_SHADER_DISK_CACHE'] = '1'
+        env['__GL_SHADER_DISK_CACHE_SKIP_CLEANUP'] = '1'
+        env['__GL_SHADER_DISK_CACHE_SIZE'] = '10737418240'
+    rpath = _runner_path(str(prof.get('runner') or ''))
+    if rpath:
+        env['PROTONPATH'] = rpath
+    for key, val in (prof.get('env') or {}).items():
+        if val is not None and str(val) != '':
+            env[str(key)] = str(val)
+    return use_mh or silent_mh, silent_mh
+
+
+def _launch_with_profile(appid: str, base_cmd: list[str], title: str, *, auto_gm: bool = True) -> None:
+    """Universal launcher for non-Steam games (Heroic, Lutris, Twintail, Prism): applies full
+    profile env (MangoHud/silent FPS, NVIDIA Prime/Reflex, Proton/DXVK env, runner PROTONPATH,
+    Gamescope, Game Mode auto-on, and per-game GL/GR/C controller profile) without breaking
+    the launcher binary's own CLI invocation."""
+    prof = profile_for(appid)
+    env = os.environ.copy()
+    _apply_profile_env(prof, env)
+    _apply_active_paddles(prof)
+    _apply_game_perf_profile(prof)
+    want_tier = str(prof.get('gm_tier') or '')
+    want_gm_mode = (want_tier != 'off') and (prof.get('game_mode_on_play') is not False)
+    _mark_game_mode_skip(not want_gm_mode)
+    if auto_gm and want_gm_mode:
+        gm_script = Path.home() / '.config/quickshell/sea-shell/sea-gamemode.sh'
+        if gm_script.is_file():
+            gm_args = ['sh', str(gm_script), 'auto-on']
+            if want_tier in ('standard', 'ultra'):
+                gm_args.append(want_tier)
+            subprocess.Popen(
+                gm_args,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+    cmd = _gamescope_cmd(str(prof.get('gamescope') or ''), list(base_cmd), env)
+    _write_launch_log(appid, cmd)
+    subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def _launch_twintail(appid: str) -> None:
     launcher = shutil.which('twintaillauncher')
     if not launcher:
         _notify_launch_error('TwintailLauncher was not found.')
         raise SystemExit(1)
     install = appid[len(TWINTAIL_PREFIX):]
-    # The same command as the desktop shortcuts Twintail makes for its games.
     cmd = [launcher, f'--install={install}']
-    _write_launch_log(appid, cmd)
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _launch_with_profile(appid, cmd, install)
 
 
 def _lutris_data_dirs() -> list[Path]:
@@ -1158,11 +1453,9 @@ def _launch_heroic(appid: str) -> None:
     runner, _, name = appid[len(HEROIC_PREFIX):].partition(':')
     if not runner or not name:
         raise SystemExit('Heroic id must be heroic:<runner>:<app name>')
-    # The link Heroic writes into the desktop shortcuts it makes; --no-gui keeps its window shut.
     url = f'heroic://launch?appName={urllib.parse.quote(name)}&runner={urllib.parse.quote(runner)}'
     cmd = [*heroic, '--no-gui', url]
-    _write_launch_log(appid, cmd)
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _launch_with_profile(appid, cmd, name)
 
 
 def _launch_lutris(appid: str) -> None:
@@ -1173,10 +1466,8 @@ def _launch_lutris(appid: str) -> None:
     gid = appid[len(LUTRIS_PREFIX):]
     if not gid.isdigit():
         raise SystemExit('Lutris game id must be numeric')
-    # The same URI Lutris puts in the desktop shortcuts it makes for its games.
     cmd = [*lutris, f'lutris:rungameid/{gid}']
-    _write_launch_log(appid, cmd)
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _launch_with_profile(appid, cmd, f'Lutris #{gid}')
 
 
 def _prism_data_dirs() -> list[Path]:
@@ -1379,7 +1670,8 @@ def _launch_prism(appid: str) -> None:
         _notify_launch_error(f'Prism Launcher has no instance called {name}.')
         raise SystemExit(1)
     data_dir, inst, info = found
-    want = defaults().get('game_mode_on_play') is not False
+    prof = profile_for(appid)
+    want = prof.get('game_mode_on_play') is not False
     _mark_game_mode_skip(not want)
     if want and not _prism_feral_on(data_dir, info):
         prism_gamemode()
@@ -1389,11 +1681,8 @@ def _launch_prism(appid: str) -> None:
                 [sys.executable, str(Path(__file__).resolve()), 'prism-watch', str(game_dir)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             )
-    _notify(f'Starting {info.get("name") or name}' + (' (game mode)' if want else ''))
-    # The same command as the desktop shortcuts Prism makes for its instances.
     cmd = [*prism, '--launch', name]
-    _write_launch_log(appid, cmd)
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _launch_with_profile(appid, cmd, info.get('name') or name, auto_gm=False)
 
 
 def _load_data() -> dict:
@@ -1438,6 +1727,8 @@ def append_session(payload: dict, notify: bool = False) -> dict:
         'game_mode': bool(payload.get('game_mode')),
         'stats': stats,
     }
+    _clear_active_paddles()
+    _restore_game_perf_profile()
     data['sessions'].insert(0, session)
     data['sessions'] = data['sessions'][:MAX_SESSIONS]
     if appid:
@@ -1490,18 +1781,50 @@ def _steam_ui_up() -> bool:
     return subprocess.run(['pgrep', '-f', 'steamwebhelper'], capture_output=True).returncode == 0
 
 
+def _steam_env() -> dict[str, str]:
+    """Keep Steam from claiming raw Switch 2 Pro usbfs exclusively so sea-gamepad.py's
+    uinput bridge can serve BOTH sea-shell (BPM/QAM/Home/Capture) and Steam/games together."""
+    env = os.environ.copy()
+    env.setdefault('SDL_JOYSTICK_HIDAPI_SWITCH2', '0')
+    return env
+
+
 def _start_steam_silent(steam: str) -> None:
     subprocess.Popen(
         [*steam.split(), '-silent'],
-        env=os.environ.copy(),
+        env=_steam_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
 
 
+_USBFS_ONLY_PADS = {('057e', '2069'), ('057e', '2066'), ('057e', '2067'), ('057e', '2073')}
+
+
+def _has_usbfs_only_pad(usb_root: Path = Path('/sys/bus/usb/devices')) -> bool:
+    """True when a USB controller without a kernel evdev driver (e.g. Switch 2 Pro 057e:2069)
+    is attached. Warming Steam silently would claim usbfs exclusively and steal the pad from
+    Big Picture before a game is launched."""
+    if not usb_root.is_dir():
+        return False
+    for dev in usb_root.iterdir():
+        if ':' in dev.name or dev.name.startswith('usb'):
+            continue
+        try:
+            vid = (dev / 'idVendor').read_text().strip().lower()
+            pid = (dev / 'idProduct').read_text().strip().lower()
+        except OSError:
+            continue
+        if (vid, pid) in _USBFS_ONLY_PADS:
+            return True
+    return False
+
+
 def steam_warm() -> None:
     """Start Steam in the tray, with no window, if it is not running. Big picture calls this on open."""
+    if _has_usbfs_only_pad():
+        return
     steam = _steam_bin()
     if steam and not _steam_running():
         _start_steam_silent(steam)
@@ -1706,21 +2029,15 @@ def wrap_exec(appid: str, argv: list[str]) -> None:
                 key, _, val = tok.partition('=')
                 env[key] = val.strip('"')
         extra = post.split()
-    if prof.get('mangohud'):
-        env['MANGOHUD'] = '1'
-        env['ENABLE_VKBASALT'] = env.get('ENABLE_VKBASALT', '0')
-        log_dir = CFG / 'mangohud-logs'
-        log_dir.mkdir(parents=True, exist_ok=True)
-        # read_cfg keeps MangoHud.conf; mh_fps / mh_look / mh_corner override it for this launch.
-        env['MANGOHUD_CONFIG'] = _mangohud_config(prof)
-    for key, val in (prof.get('env') or {}).items():
-        env[str(key)] = str(val)
-    _mark_game_mode_skip(prof.get('game_mode_on_play') is False)
+    use_mh, _ = _apply_profile_env(prof, env)
+    _apply_active_paddles(prof)
+    _apply_game_perf_profile(prof)
+    _mark_game_mode_skip(prof.get('game_mode_on_play') is False or prof.get('gm_tier') == 'off')
     cmd = list(argv) + extra
     use_gm = prof.get('gamemode') is not False
     if use_gm and shutil.which('gamemoderun'):
         cmd = ['gamemoderun', *cmd]
-    if prof.get('mangohud') and shutil.which('mangohud'):
+    if use_mh and shutil.which('mangohud'):
         cmd = ['mangohud', *cmd]
     cmd = _gamescope_cmd(str(prof.get('gamescope') or ''), cmd, env)
     os.execvpe(cmd[0], cmd, env)
@@ -1740,6 +2057,14 @@ def _gamescope_cmd(scope: str, inner: list[str], env: dict | None = None) -> lis
         pre = [*pre, '1920', '-h', '1080']
     if env is None:
         return ['gamescope', *pre, '--', *inner]
+    # On hybrid Intel + NVIDIA Optimus systems (and with MangoHud/Steam overlay layers),
+    # VkLayer_FROG_gamescope_wsi frequently throws "CreateSwapchainKHR: Creating swapchain for
+    # non-Gamescope swapchain". Disable the WSI bypass layer unless HDR is explicitly requested.
+    if '--hdr-enabled' not in pre and env.get('ENABLE_GAMESCOPE_WSI') != '1':
+        env['DISABLE_GAMESCOPE_WSI'] = '1'
+    # Proton native Wayland inside XWayland-only Gamescope also breaks Vulkan swapchain hooking.
+    if '--expose-wayland' not in pre:
+        env.pop('PROTON_ENABLE_WAYLAND', None)
     # Steam's overlay is preloaded for the game; loaded into Gamescope itself it can break it.
     preload = env.pop('LD_PRELOAD', None)
     if preload:
@@ -1772,6 +2097,9 @@ def launch(appid: str, gamemode: bool | None = None) -> None:
         return
     if appid.startswith(PRISM_PREFIX):
         _launch_prism(appid)
+        return
+    if appid.startswith(EMU_PREFIX):
+        _launch_emulator(appid)
         return
     if not appid.isdigit():
         raise SystemExit('appid must be numeric')
@@ -1808,10 +2136,13 @@ def launch(appid: str, gamemode: bool | None = None) -> None:
     except OSError:
         pass
     gm_script = Path.home() / '.config/quickshell/sea-shell/sea-gamemode.sh'
-    if prof.get('game_mode_on_play') and gm_script.is_file():
-        # auto-on so quitting the game restores wallpaper/blur/idle (manual `on` does not).
+    want_tier = str(prof.get('gm_tier') or '')
+    if prof.get('game_mode_on_play') and want_tier != 'off' and gm_script.is_file():
+        gm_args = ['sh', str(gm_script), 'auto-on']
+        if want_tier in ('standard', 'ultra'):
+            gm_args.append(want_tier)
         subprocess.Popen(
-            ['sh', str(gm_script), 'auto-on'],
+            gm_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -1822,6 +2153,7 @@ def launch(appid: str, gamemode: bool | None = None) -> None:
     try:
         subprocess.Popen(
             cmd,
+            env=_steam_env(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -1829,6 +2161,433 @@ def launch(appid: str, gamemode: bool | None = None) -> None:
     except OSError as exc:
         _notify_launch_error(f'Launch failed: {exc}')
         raise SystemExit(1) from exc
+
+
+def _video_thumb(path: Path, mtime: int, budget: list[int]) -> str:
+    """Return file:// URI for a cached JPEG frame of a video recording, generating lazily via ffmpeg."""
+    cache_dir = Path.home() / '.cache/sea-shell/gallery-thumbs'
+    key = hashlib.sha1(f'{path}:{mtime}'.encode('utf-8', 'ignore')).hexdigest()[:20]
+    thumb = cache_dir / f'{key}.jpg'
+    if thumb.is_file() and thumb.stat().st_size > 0:
+        return thumb.as_uri()
+    if budget[0] <= 0 or not shutil.which('ffmpeg'):
+        return ''
+    budget[0] -= 1
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ['ffmpeg', '-y', '-loglevel', 'error', '-ss', '00:00:00.5', '-i', str(path),
+             '-frames:v', '1', '-vf', 'scale=480:-1', '-q:v', '5', str(thumb)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.5,
+            check=False,
+        )
+        if thumb.is_file() and thumb.stat().st_size > 0:
+            return thumb.as_uri()
+        # Fallback to first frame if clip is shorter than 0.5s
+        subprocess.run(
+            ['ffmpeg', '-y', '-loglevel', 'error', '-i', str(path),
+             '-frames:v', '1', '-vf', 'scale=480:-1', '-q:v', '5', str(thumb)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.5,
+            check=False,
+        )
+        if thumb.is_file() and thumb.stat().st_size > 0:
+            return thumb.as_uri()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ''
+
+
+def gallery(limit: int = 40) -> list[dict]:
+    """Recent screenshots & game recordings for Big Picture's Media Gallery."""
+    dirs = [
+        Path.home() / 'Pictures/Screenshots',
+        Path.home() / 'Videos/Recordings',
+        Path.home() / 'Pictures',
+        Path.home() / 'Videos',
+    ]
+    img_ext = {'.png', '.jpg', '.jpeg', '.webp'}
+    vid_ext = {'.mp4', '.mkv', '.webm'}
+    seen: set[Path] = set()
+    items: list[dict] = []
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for p in d.iterdir():
+                if not p.is_file() or p.name.startswith('.'):
+                    continue
+                ext = p.suffix.lower()
+                if ext not in img_ext and ext not in vid_ext:
+                    continue
+                rp = p.resolve()
+                if rp in seen:
+                    continue
+                seen.add(rp)
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                items.append({
+                    'path': str(p),
+                    'url': p.as_uri(),
+                    'name': p.stem,
+                    'ext': ext.lstrip('.'),
+                    'kind': 'video' if ext in vid_ext else 'image',
+                    'mtime': int(st.st_mtime),
+                    'size': st.st_size,
+                })
+        except OSError:
+            continue
+    items.sort(key=lambda x: -x['mtime'])
+    out = items[:limit]
+    budget = [6]
+    for it in out:
+        if it['kind'] == 'video':
+            it['thumb'] = _video_thumb(Path(it['path']), it['mtime'], budget)
+        else:
+            it['thumb'] = it['url']
+    return out
+
+
+def _parse_compat_vdf(vdf_path: Path) -> tuple[str, str]:
+    """Extract (internal_id, display_name) from a compatibilitytool.vdf manifest."""
+    try:
+        text = vdf_path.read_text(errors='replace')
+    except OSError:
+        return vdf_path.parent.name, vdf_path.parent.name
+    # Remove // line comments
+    clean = re.sub(r'//.*', '', text)
+    m_disp = re.search(r'"display_name"\s+"([^"]+)"', clean)
+    disp = m_disp.group(1).strip() if m_disp else vdf_path.parent.name
+    # Find the key immediately inside "compat_tools" { "<id>" {
+    m_ct = re.search(r'"compat_tools"\s*\{\s*"([^"]+)"\s*\{', clean, re.S)
+    cid = m_ct.group(1).strip() if m_ct else vdf_path.parent.name
+    return cid, disp
+
+
+def list_runners() -> list[dict]:
+    """Discover installed Proton / Wine / compatibility tool runners across Steam, system,
+    Heroic, and Lutris (e.g. dwproton, proton-cachyos-slr, Proton Experimental, GE-Proton)."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add(rid: str, label: str, path: str, kind: str) -> None:
+        if not rid or rid in seen:
+            return
+        seen.add(rid)
+        out.append({'id': rid, 'name': label, 'path': path, 'kind': kind})
+
+    compat_dirs = [
+        Path('/usr/share/steam/compatibilitytools.d'),
+        _steam_root() / 'compatibilitytools.d',
+        Path.home() / '.steam/root/compatibilitytools.d',
+    ]
+    for base in compat_dirs:
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if not entry.is_dir():
+                continue
+            vdf = entry / 'compatibilitytool.vdf'
+            if vdf.is_file():
+                cid, disp = _parse_compat_vdf(vdf)
+                add(cid, disp, str(entry), 'proton')
+            elif (entry / 'proton').is_file():
+                add(entry.name, entry.name, str(entry), 'proton')
+
+    # Built-in Steam Protons (Proton - Experimental, Proton 9.0, Proton 10.0, Hotfix)
+    for root in _steamapps_dirs():
+        common = root / 'common'
+        if not common.is_dir():
+            continue
+        for entry in sorted(common.iterdir()):
+            if not entry.is_dir() or not entry.name.startswith('Proton'):
+                continue
+            nm = entry.name
+            if 'Experimental' in nm:
+                rid = 'proton_experimental'
+            elif 'Hotfix' in nm:
+                rid = 'proton_hotfix'
+            else:
+                m = re.search(r'(\d+)(?:\.(\d+))?', nm)
+                rid = f'proton_{m.group(1)}' if m else nm.lower().replace(' ', '_')
+            add(rid, nm, str(entry), 'proton')
+
+    # Heroic & Lutris Wine/Proton tools
+    for base in _heroic_dirs():
+        for sub in ('tools/proton', 'tools/wine'):
+            d = base / sub
+            if d.is_dir():
+                for entry in sorted(d.iterdir()):
+                    if entry.is_dir():
+                        add(entry.name, entry.name, str(entry), 'proton' if 'proton' in sub else 'wine')
+    for data_dir in _lutris_data_dirs():
+        d = data_dir / 'runners/wine'
+        if d.is_dir():
+            for entry in sorted(d.iterdir()):
+                if entry.is_dir():
+                    add(entry.name, entry.name, str(entry), 'wine')
+
+    out.sort(key=lambda r: r['name'].lower())
+    return out
+
+
+def _steam_compat_map() -> dict[str, str]:
+    """Read Steam config.vdf CompatToolMapping -> {appid: tool_id}."""
+    cfg = _steam_root() / 'config/config.vdf'
+    try:
+        text = cfg.read_text(errors='replace')
+    except OSError:
+        return {}
+    i = text.find('"CompatToolMapping"')
+    if i < 0:
+        return {}
+    brace = text.find('{', i)
+    if brace < 0:
+        return {}
+    depth = 0
+    end = brace
+    for j in range(brace, len(text)):
+        if text[j] == '{':
+            depth += 1
+        elif text[j] == '}':
+            depth -= 1
+            if depth == 0:
+                end = j
+                break
+    block = text[brace + 1:end]
+    out: dict[str, str] = {}
+    for m in re.finditer(r'"(\d+)"\s*\{([^{}]*)\}', block, re.S):
+        nm = re.search(r'"name"\s+"([^"]*)"', m.group(2))
+        if nm and nm.group(1):
+            out[m.group(1)] = nm.group(1)
+    return out
+
+
+def _apply_steam_runner(appid: str, runner_id: str) -> bool:
+    """Update Steam config.vdf CompatToolMapping for appid. Empty runner_id removes override."""
+    cfg = _steam_root() / 'config/config.vdf'
+    if not cfg.is_file():
+        return False
+    try:
+        text = cfg.read_text(errors='replace')
+    except OSError:
+        return False
+    i = text.find('"CompatToolMapping"')
+    if i < 0:
+        return False
+    brace = text.find('{', i)
+    if brace < 0:
+        return False
+    depth = 0
+    end = brace
+    for j in range(brace, len(text)):
+        if text[j] == '{':
+            depth += 1
+        elif text[j] == '}':
+            depth -= 1
+            if depth == 0:
+                end = j
+                break
+    block = text[brace + 1:end]
+    pat = re.compile(rf'[ \t]*"{re.escape(appid)}"\s*\{{[^{{}}]*\}}\n?', re.S)
+    new_block = pat.sub('', block)
+    if runner_id:
+        entry = (
+            f'\n\t\t\t\t\t"{appid}"\n'
+            f'\t\t\t\t\t{{\n'
+            f'\t\t\t\t\t\t"name"\t\t"{runner_id}"\n'
+            f'\t\t\t\t\t\t"config"\t\t""\n'
+            f'\t\t\t\t\t\t"priority"\t\t"250"\n'
+            f'\t\t\t\t\t}}\n'
+        )
+        new_block = new_block.rstrip('\n') + entry + '\t\t\t\t'
+    if new_block == block:
+        return True
+    new_text = text[:brace + 1] + new_block + text[end:]
+    tmp = cfg.with_suffix('.vdf.sea-tmp')
+    try:
+        tmp.write_text(new_text)
+        tmp.replace(cfg)
+        return True
+    except OSError:
+        return False
+
+
+def _apply_runner_config(appid: str, runner_id: str) -> None:
+    if appid.isdigit():
+        _apply_steam_runner(appid, runner_id)
+    elif appid.startswith(HEROIC_PREFIX):
+        _, _, name = appid[len(HEROIC_PREFIX):].partition(':')
+        rpath = _runner_path(runner_id)
+        if not name or not rpath:
+            return
+        for base in _heroic_dirs():
+            gcfg = base / 'GamesConfig' / f'{name}.json'
+            if not gcfg.is_file():
+                continue
+            data = _read_json(gcfg)
+            if not isinstance(data, dict) or name not in data:
+                continue
+            pbin = Path(rpath) / 'proton'
+            if pbin.is_file():
+                data[name]['wineVersion'] = {'bin': str(pbin), 'name': runner_id, 'type': 'proton'}
+                try:
+                    gcfg.write_text(json.dumps(data, indent=2) + '\n')
+                except OSError:
+                    pass
+
+
+def _dir_bytes(path: Path) -> tuple[int, int]:
+    total = 0
+    count = 0
+    if not path.is_dir():
+        return 0, 0
+    for p in path.rglob('*'):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+                count += 1
+        except OSError:
+            pass
+    return total, count
+
+
+def storage_info() -> dict:
+    """Disk usage, Steam shader cache, MangoHud logs, art cache, and captures breakdown."""
+    root = _steam_root()
+    try:
+        usage = shutil.disk_usage(root if root.is_dir() else Path.home())
+        free_b, total_b = usage.free, usage.total
+    except OSError:
+        free_b, total_b = 0, 0
+    shader_b = 0
+    seen_sc: set[Path] = set()
+    for base in (root / 'steamapps/shadercache', Path.home() / '.local/share/Steam/steamapps/shadercache'):
+        rp = base.resolve() if base.exists() else base
+        if rp in seen_sc or not base.is_dir():
+            continue
+        seen_sc.add(rp)
+        shader_b += _dir_bytes(base)[0]
+    logs_b, logs_n = _dir_bytes(CFG / 'mangohud-logs')
+    cache_root = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'sea-shell'
+    art_b = _dir_bytes(cache_root / 'game-art')[0] + _dir_bytes(cache_root / 'gallery-thumbs')[0]
+    cap_b = _dir_bytes(Path.home() / 'Pictures/Screenshots')[0] + _dir_bytes(Path.home() / 'Videos/Recordings')[0]
+    top = sorted(library(), key=lambda g: -(g.get('size') or 0))[:8]
+    return {
+        'free_bytes': free_b,
+        'total_bytes': total_b,
+        'shader_cache_bytes': shader_b,
+        'mangohud_logs_bytes': logs_b,
+        'mangohud_logs_count': logs_n,
+        'art_cache_bytes': art_b,
+        'captures_bytes': cap_b,
+        'top_games': [{'appid': g['appid'], 'name': g['name'], 'size': g.get('size') or 0} for g in top],
+    }
+
+
+def clean_cache(target: str) -> dict:
+    """Safely prune shader cache, old MangoHud logs, or art/thumbnail caches."""
+    freed = 0
+    if target == 'shaders':
+        seen_sc: set[Path] = set()
+        for base in (_steam_root() / 'steamapps/shadercache', Path.home() / '.local/share/Steam/steamapps/shadercache'):
+            rp = base.resolve() if base.exists() else base
+            if rp in seen_sc or not base.is_dir():
+                continue
+            seen_sc.add(rp)
+            freed += _dir_bytes(base)[0]
+            for child in list(base.iterdir()):
+                try:
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    elif target == 'logs':
+        d = CFG / 'mangohud-logs'
+        if d.is_dir():
+            for p in list(d.iterdir()):
+                if p.is_file():
+                    try:
+                        freed += p.stat().st_size
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+    elif target == 'art':
+        cache_root = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'sea-shell'
+        for sub in ('game-art', 'gallery-thumbs'):
+            d = cache_root / sub
+            if d.is_dir():
+                freed += _dir_bytes(d)[0]
+                shutil.rmtree(d, ignore_errors=True)
+    return {'ok': True, 'target': target, 'freed_bytes': freed}
+
+
+def _gallery_allowed_path(raw: str) -> Path | None:
+    try:
+        rp = Path(raw).expanduser().resolve()
+    except OSError:
+        return None
+    if not rp.is_file():
+        return None
+    allowed = (
+        (Path.home() / 'Pictures/Screenshots').resolve(),
+        (Path.home() / 'Videos/Recordings').resolve(),
+        (Path.home() / 'Pictures').resolve(),
+        (Path.home() / 'Videos').resolve(),
+    )
+    for base in allowed:
+        try:
+            rp.relative_to(base)
+            return rp
+        except ValueError:
+            continue
+    return None
+
+
+def gallery_delete(path: str) -> dict:
+    rp = _gallery_allowed_path(path)
+    if not rp:
+        return {'ok': False, 'error': 'not allowed'}
+    try:
+        rp.unlink()
+        return {'ok': True, 'deleted': str(rp)}
+    except OSError as exc:
+        return {'ok': False, 'error': str(exc)}
+
+
+def gallery_trim(path: str, last_secs: int = 15) -> dict:
+    rp = _gallery_allowed_path(path)
+    if not rp or not shutil.which('ffmpeg'):
+        return {'ok': False, 'error': 'unavailable'}
+    secs = max(3, min(120, int(last_secs)))
+    dest = rp.parent / f'{rp.stem}-trim{secs}s.mp4'
+    res = subprocess.run(
+        ['ffmpeg', '-y', '-loglevel', 'error', '-sseof', f'-{secs}', '-i', str(rp),
+         '-c', 'copy', '-movflags', '+faststart', str(dest)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    if res.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+        return {'ok': True, 'path': str(dest), 'name': dest.stem}
+    return {'ok': False, 'error': 'ffmpeg failed'}
+
+
+def gallery_copy(path: str) -> dict:
+    rp = _gallery_allowed_path(path)
+    if not rp or not shutil.which('wl-copy'):
+        return {'ok': False}
+    try:
+        with rp.open('rb') as f:
+            subprocess.Popen(['wl-copy'], stdin=f, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return {'ok': True}
+    except OSError:
+        return {'ok': False}
 
 
 def summary(days: int = 7) -> dict:
@@ -1898,6 +2657,24 @@ def main() -> None:
     p_pt.add_argument('appid')
     p_pt.add_argument('seconds', type=int)
 
+    p_gal = sub.add_parser('gallery', help='Recent screenshots & recordings JSON')
+    p_gal.add_argument('--limit', type=int, default=40)
+    p_gdel = sub.add_parser('gallery-delete', help='Delete a screenshot or recording safely')
+    p_gdel.add_argument('path')
+    p_gtrim = sub.add_parser('gallery-trim', help='Losslessly trim the last N seconds of a recording')
+    p_gtrim.add_argument('path')
+    p_gtrim.add_argument('--seconds', type=int, default=15)
+    p_gcopy = sub.add_parser('gallery-copy', help='Copy a screenshot to the Wayland clipboard')
+    p_gcopy.add_argument('path')
+    p_col = sub.add_parser('collection', help='Assign or clear a collection tag for a game')
+    p_col.add_argument('appid')
+    p_col.add_argument('tag')
+
+    sub.add_parser('runners', help='Installed Proton/Wine compatibility tool runners JSON')
+    sub.add_parser('storage', help='Disk, shader cache, logs, and top game sizes JSON')
+    p_clean = sub.add_parser('clean-cache', help='Prune shader cache, MangoHud logs, or art cache')
+    p_clean.add_argument('target', choices=('shaders', 'logs', 'art'))
+
     p_sum = sub.add_parser('summary', help='Playtime + recent sessions JSON')
     p_sum.add_argument('--days', type=int, default=7)
 
@@ -1957,6 +2734,22 @@ def main() -> None:
         append_session(json.loads(raw) if raw.strip() else {}, notify=args.notify)
     elif args.cmd == 'playtime':
         add_playtime(args.appid, args.seconds)
+    elif args.cmd == 'gallery':
+        print(json.dumps(gallery(args.limit)))
+    elif args.cmd == 'gallery-delete':
+        print(json.dumps(gallery_delete(args.path)))
+    elif args.cmd == 'gallery-trim':
+        print(json.dumps(gallery_trim(args.path, args.seconds)))
+    elif args.cmd == 'gallery-copy':
+        print(json.dumps(gallery_copy(args.path)))
+    elif args.cmd == 'collection':
+        print(json.dumps(set_collection(args.appid, args.tag)))
+    elif args.cmd == 'runners':
+        print(json.dumps(list_runners()))
+    elif args.cmd == 'storage':
+        print(json.dumps(storage_info()))
+    elif args.cmd == 'clean-cache':
+        print(json.dumps(clean_cache(args.target)))
     elif args.cmd == 'summary':
         print(json.dumps(summary(days=max(1, args.days))))
     elif args.cmd == 'cache-art':

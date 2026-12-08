@@ -38,6 +38,7 @@ ColumnLayout {
 
     Section { title: "What opens what"; icon: "apps" }
     MacList {
+        id: defList
         Text {
             Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 8; Layout.bottomMargin: 8; wrapMode: Text.Wrap
             color: Tok.ink3; font.pixelSize: 12; font.family: Tok.sans
@@ -70,10 +71,11 @@ ColumnLayout {
                 MacDivider { visible: roleBlock.index > 0 }
 
                 Rectangle {
+                    id: roleRow
                     Layout.fillWidth: true
                     implicitHeight: roleBlock.modelData.note.length > 0 ? 52 : 44
                     radius: 8
-                    color: roleBlock.expanded ? Tok.accentWash : (roleMa.containsMouse ? root.rowHover : "transparent")
+                    color: roleBlock.expanded ? Tok.accentWash : "transparent"
 
                     RowLayout {
                         anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
@@ -117,7 +119,12 @@ ColumnLayout {
                     }
                     MouseArea {
                         id: roleMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: root.defOpen = roleBlock.expanded ? "" : roleBlock.modelData.role
+                        onEntered: if (!roleBlock.expanded) defList._glide.track(roleRow)
+                        onExited: defList._glide.leave(roleRow)
+                        onClicked: {
+                            defList._glide.reset();
+                            root.defOpen = roleBlock.expanded ? "" : roleBlock.modelData.role;
+                        }
                     }
                 }
 

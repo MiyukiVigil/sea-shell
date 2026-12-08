@@ -2,8 +2,9 @@
 # sea-shell — recolour the shell accent + kitty from a wallpaper via matugen, or
 # reset both to the default sea-cyan when called with --reset.
 #
-#   matugen-accent.sh [wallpaper]   apply: accent → appearance.json, palette → kitty
-#   matugen-accent.sh --reset       revert accent to #63c7dd, clear the kitty overrides
+#   matugen-accent.sh [wallpaper]              apply: accent → appearance.json, palette → kitty
+#   matugen-accent.sh --force-accent #hex      keep matching on, but use THIS accent (not primary)
+#   matugen-accent.sh --reset                  revert accent to #63c7dd, clear the kitty overrides
 #
 # Writes ~/.config/sea-shell/appearance.json (accent, other fields preserved) and
 # ~/.config/sea-shell/kitty-matugen.conf (kitty overrides; sea-cyan.conf includes it).
@@ -244,6 +245,19 @@ MUPY
 star="$HOME/.config/starship.toml"
 sdef="$HOME/.config/sea-shell/starship-default.toml"
 
+# Picking a swatch from the wallpaper palette must not be undone by Material primary.
+# --force-accent keeps matugen matching on (kitty/borders still follow the picture) but
+# writes the chosen colour as the shell accent instead of re-deriving primary over it.
+FORCE_ACCENT=""
+if [ "$1" = "--force-accent" ]; then
+    FORCE_ACCENT=$(printf '%s' "$2" | tr -d '\n\r')
+    case "$FORCE_ACCENT" in
+        \#??????) ;;
+        *) echo "matugen-accent: --force-accent needs a #RRGGBB colour" >&2; exit 2 ;;
+    esac
+    shift 2
+fi
+
 if [ "$1" = "--reset" ]; then
     eval "$(read_overrides)"
     set_accent "$DEFAULT"
@@ -357,6 +371,10 @@ fi
 # ── per-target overrides ─────────────────────────────────────────────────────
 eval "$(read_overrides)"
 
+# Hand the forced accent into the python that writes appearance.json. Empty means
+# "use Material primary", which is every wallpaper-change path.
+export SEA_FORCE_ACCENT="$FORCE_ACCENT"
+
 shell_mode=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('mode','dark'))" "$cfg" 2>/dev/null)
 pal=$(SHELL_MODE="$shell_mode" WRITE_KITTY="$KITTY" KITTY_CUSTOM_ACCENT="$KITTY_CUSTOM_ACCENT" KITTY_CUSTOM_BG="$KITTY_CUSTOM_BG" python3 - "$cfg" "$kitty" "$DEFAULT" "$jf" <<'PY'
 import json, sys, os
@@ -386,6 +404,11 @@ custom_acc = os.environ.get('KITTY_CUSTOM_ACCENT', '').strip()
 custom_bg = os.environ.get('KITTY_CUSTOM_BG', '').strip()
 
 global_accent = pick(colors.get('primary')) or default
+# A wallpaper-palette pick arrives as SEA_FORCE_ACCENT so matching stays on without
+# Material primary silently undoing the swatch the user just chose.
+_force = (os.environ.get('SEA_FORCE_ACCENT') or '').strip()
+if _force.startswith('#') and len(_force) == 7:
+    global_accent = _force
 kitty_accent = custom_acc if custom_acc else global_accent
 
 try: d = json.load(open(cfg))

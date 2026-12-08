@@ -21,6 +21,12 @@ Item {
     onLiveGameIdChanged: if (hub.active) hub.refresh()
     property string launchingId: ""
     property bool gameModeOn: false
+    property string gameModeTier: "off"
+    property bool replayOn: false
+    property int replaySecs: 30
+    property var runners: []
+    property string collectionFilter: ""
+    readonly property var collectionNames: ["", "Playing", "Co-op", "Backlog", "Completed"]
     property bool ultraShellOff: false
     property bool barsReady: false
     // Nothing is drawn until the library has answered: an empty list is what "No games installed"
@@ -31,6 +37,7 @@ Item {
     signal launched()
     readonly property string script: Qt.resolvedUrl("sea-gaming.py").toString().replace("file://", "")
     readonly property string gameModeScript: Qt.resolvedUrl("sea-gamemode.sh").toString().replace("file://", "")
+    readonly property string replayScript: Qt.resolvedUrl("sea-replay.sh").toString().replace("file://", "")
 
     readonly property var selected: {
         for (var i = 0; i < games.length; i++) if (games[i].appid === selectedId) return games[i];
@@ -77,6 +84,8 @@ Item {
     // that must not rebuild every cover and throw away the scroll position.
     function rebuildShelf() {
         var list = hub.games.slice();
+        if (hub.collectionFilter.length)
+            list = list.filter(function (g) { return (g.collection || "") === hub.collectionFilter; });
         if (hub.search.length)
             list = list.filter(function (g) { return g.name.toLowerCase().indexOf(hub.search) >= 0; });
         // The library arrives most recent first, and the two sorts that change it key on these.
@@ -84,13 +93,14 @@ Item {
             list.sort(function (a, b) { return b.seconds - a.seconds; });
         else if (hub.allGames && hub.shelfSort === "name")
             list.sort(function (a, b) { return a.name.localeCompare(b.name); });
-        var key = list.map(function (g) { return g.appid + "/" + g.seconds + "/" + hub.coverUrl(g); }).join("|");
+        var key = list.map(function (g) { return g.appid + "/" + g.seconds + "/" + (g.collection || "") + "/" + hub.coverUrl(g); }).join("|");
         if (key === hub.shelfKey) return;
         hub.shelfKey = key;
         hub.shelfGames = list;
     }
     onGamesChanged: rebuildShelf()
     onSearchChanged: rebuildShelf()
+    onCollectionFilterChanged: rebuildShelf()
     onShelfSortChanged: rebuildShelf()
     onAllGamesChanged: {
         hub.closeOptions();
@@ -161,6 +171,8 @@ Item {
         libProc.running = true;
         sumProc.running = true;
         preProc.running = true;
+        runnersProc.running = true;
+        replayStatProc.running = true;
         var top = ToplevelManager.toplevels.values, running = "";
         for (var i = 0; i < top.length; i++) {
             var m = ("" + top[i].appId).match(/steam_app_(\d+)/);
@@ -318,11 +330,80 @@ Item {
             try { hub.summary = JSON.parse(sumOut.text.trim()) || ({}); } catch (e) { hub.summary = ({}); }
         } }
     }
+    function setCollection(tag) {
+        if (!hub.selected) return;
+        var appid = hub.selected.appid;
+        var next = [];
+        for (var i = 0; i < hub.games.length; i++) {
+            var g = hub.games[i];
+            if (g.appid === appid) next.push(Object.assign({}, g, { collection: tag }));
+            else next.push(g);
+        }
+        hub.games = next;
+        Quickshell.execDetached(["python3", hub.script, "collection", appid, tag]);
+    }
+    function patchEnv(key, on) {
+        var curEnv = Object.assign({}, hub.selectedProfile.env || {});
+        if (on) curEnv[key] = "1"; else delete curEnv[key];
+        var p = {}; p[key] = on ? "1" : null;
+        if (!hub.selected) return;
+        var appid = hub.selected.appid;
+        hub.applyProfile(appid, Object.assign({}, hub.selectedProfile, { env: curEnv }));
+        hub.patchQueue = hub.patchQueue.concat([{ appid: appid, patch: { env: p } }]);
+        hub.flushPatches();
+    }
+    function setGameModeTier(tier) {
+        hub.gameModeOn = tier !== "off";
+        hub.gameModeTier = tier;
+        Quickshell.execDetached(["sh", hub.gameModeScript, "tier", tier]);
+    }
+    function toggleReplay() {
+        if (hub.replayOn) {
+            hub.replayOn = false;
+            Quickshell.execDetached(["sh", hub.replayScript, "stop"]);
+        } else {
+            hub.replayOn = true;
+            hub.replaySecs = 30;
+            Quickshell.execDetached(["sh", hub.replayScript, "start", "30"]);
+        }
+    }
+    function runnerLabel(id) {
+        if (!id) return "Default";
+        for (var i = 0; i < hub.runners.length; i++) if (hub.runners[i].id === id) return hub.runners[i].name;
+        return id;
+    }
+
+    Process {
+        id: runnersProc
+        command: ["python3", hub.script, "runners"]
+        stdout: StdioCollector { onStreamFinished: { try { hub.runners = JSON.parse(text.trim() || "[]"); } catch (e) {} } }
+    }
+    Process {
+        id: replayStatProc
+        command: ["sh", hub.replayScript, "status"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var t = text.trim();
+                if (t.indexOf("active|") === 0) {
+                    hub.replayOn = true;
+                    hub.replaySecs = parseInt(t.slice(7), 10) || 30;
+                } else {
+                    hub.replayOn = false;
+                }
+            }
+        }
+    }
     FileView {
         path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/sea-gamemode.json"
         watchChanges: true
         printErrors: false
-        function apply() { try { hub.gameModeOn = !!JSON.parse(text()).on; } catch (e) {} }
+        function apply() {
+            try {
+                var j = JSON.parse(text());
+                hub.gameModeOn = !!j.on;
+                hub.gameModeTier = j.on ? (j.tier || "standard") : "off";
+            } catch (e) {}
+        }
         Component.onCompleted: apply()
         onLoaded: apply()
         onFileChanged: reload()
@@ -378,7 +459,7 @@ Item {
 
     component Sym: Text {
         property int sz: 16
-        font.family: "Material Symbols Outlined"
+        font.family: "Material Symbols Rounded"
         font.pixelSize: sz
         color: Tok.ink2
         horizontalAlignment: Text.AlignHCenter
@@ -503,7 +584,7 @@ Item {
         Text {
             anchors.centerIn: parent
             text: arrow.glyph
-            font.family: "Material Symbols Outlined"
+            font.family: "Material Symbols Rounded"
             font.pixelSize: 22
             color: "#101114"
         }
@@ -554,51 +635,135 @@ Item {
                 }
             }
             QuietBtn {
+                label: "Arcade"
+                onClicked: Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "arcade", "toggle"])
+            }
+            QuietBtn {
+                label: "Quick Access"
+                onClicked: Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "qam", "toggle"])
+            }
+            QuietBtn {
                 label: "Big picture"
                 onClicked: {
                     hub.launched();
                     Quickshell.execDetached(["qs", "-c", "sea-shell", "ipc", "call", "bigpicture", "open"]);
                 }
             }
-            Rectangle {
-                implicitHeight: 28
-                implicitWidth: ultraRow.implicitWidth + 18
-                radius: Tok.r
-                color: hub.ultraShellOff
-                    ? Tok.alpha(Tok.accent, ultraMa.containsMouse ? 0.24 : 0.16)
-                    : (ultraMa.containsMouse ? Tok.raised : Tok.surface)
-                border.width: 1
-                border.color: hub.ultraShellOff ? Tok.alpha(Tok.accent, 0.55) : (ultraMa.containsMouse ? Tok.ruleHard : Tok.rule)
-                Row {
-                    id: ultraRow
-                    anchors.centerIn: parent
-                    spacing: 5
-                    Sym {
-                        text: "bolt"
-                        sz: 13
-                        color: hub.ultraShellOff ? Tok.accent : Tok.ink3
-                        anchors.verticalCenter: parent.verticalCenter
+            // Instant Replay pill (+ Save clip when active)
+            Row {
+                spacing: 4
+                Rectangle {
+                    implicitHeight: 28
+                    implicitWidth: repRow.implicitWidth + 18
+                    radius: 14
+                    color: hub.replayOn
+                        ? Tok.primaryContainer
+                        : (repMa.containsMouse ? Tok.podFill : Tok.wellFill)
+                    Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                    Row {
+                        id: repRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Sym { text: "replay"; sz: 13; color: hub.replayOn ? Tok.containerInk : Tok.ink3; anchors.verticalCenter: parent.verticalCenter }
+                        IndText {
+                            text: hub.replayOn ? ("Replay " + hub.replaySecs + "s") : "Replay"
+                            sz: Tok.tData
+                            color: hub.replayOn ? Tok.containerInk : Tok.ink2
+                            font.weight: hub.replayOn ? Font.DemiBold : Font.Medium
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                     }
-                    IndText {
-                        text: hub.ultraShellOff ? "Zero-shell" : "Hibernate"
-                        sz: Tok.tData
-                        color: hub.ultraShellOff ? Tok.ink : Tok.ink2
-                        font.weight: hub.ultraShellOff ? Font.DemiBold : Font.Medium
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
+                    MouseArea { id: repMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: hub.toggleReplay() }
                 }
-                MouseArea {
-                    id: ultraMa
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: hub.toggleUltraShell()
+                Rectangle {
+                    visible: hub.replayOn
+                    implicitHeight: 28
+                    implicitWidth: saveRepLbl.implicitWidth + 16
+                    radius: 14
+                    color: saveRepMa.containsMouse ? Tok.accent : Tok.alpha(Tok.accent, 0.85)
+                    IndText { id: saveRepLbl; anchors.centerIn: parent; text: "Save"; sz: Tok.tData; color: Tok.accentInk; font.weight: Font.DemiBold }
+                    MouseArea { id: saveRepMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["sh", hub.replayScript, "save"]) }
                 }
             }
-            IndText { text: "Game mode"; sz: Tok.tDense; font.weight: Font.Medium }
-            Toggle {
-                on: hub.gameModeOn
-                onToggled: Quickshell.execDetached(["sh", hub.gameModeScript, "toggle"])
+            // 3-tier Game Mode segmented switcher (Off · Standard · Ultra) with sliding pills
+            Rectangle {
+                id: gmSegWrap
+                implicitHeight: 28
+                implicitWidth: gmSegRow.implicitWidth + 6
+                radius: 14
+                color: Tok.wellFill
+                clip: true
+
+                function activeItem() {
+                    for (var i = 0; i < gmSegRow.children.length; i++) {
+                        var c = gmSegRow.children[i];
+                        if (c && c.tierKey !== undefined && c.tierKey === hub.gameModeTier) return c;
+                    }
+                    return null;
+                }
+
+                GlideHighlight { id: gmSegGlide; fill: Tok.podFill; rad: 11; z: 0 }
+
+                Rectangle {
+                    id: gmSegActivePill
+                    readonly property var cur: {
+                        var _t = hub.gameModeTier;
+                        var _w = gmSegRow.implicitWidth;
+                        return gmSegWrap.activeItem();
+                    }
+                    property bool ready: false
+                    visible: cur !== null && cur.width > 0
+                    x: cur ? (gmSegRow.x + cur.x) : 3
+                    y: 3
+                    width: cur ? cur.width : 0
+                    height: 22
+                    radius: 11
+                    color: Tok.primaryContainer
+                    z: 1
+                    onVisibleChanged: if (visible && !ready) Qt.callLater(function() { gmSegActivePill.ready = true })
+                    Behavior on x { enabled: gmSegActivePill.ready && !Tok.reducedMotion; NumberAnimation { duration: Tok.mFast; easing.type: Easing.Bezier; easing.bezierCurve: Tok.mMove } }
+                    Behavior on width { enabled: gmSegActivePill.ready && !Tok.reducedMotion; NumberAnimation { duration: Tok.mFast; easing.type: Easing.Bezier; easing.bezierCurve: Tok.mMove } }
+                }
+
+                Row {
+                    id: gmSegRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    z: 2
+                    Repeater {
+                        model: [
+                            { k: "off",      l: "Off" },
+                            { k: "standard", l: "Standard" },
+                            { k: "ultra",    l: "Ultra" }
+                        ]
+                        delegate: Item {
+                            id: gmSegBtn
+                            required property var modelData
+                            readonly property string tierKey: modelData.k
+                            readonly property bool cur: hub.gameModeTier === modelData.k
+                            implicitHeight: 22
+                            implicitWidth: segTxt.implicitWidth + 14
+                            IndText {
+                                id: segTxt
+                                anchors.centerIn: parent
+                                text: modelData.l
+                                sz: Tok.tData
+                                color: gmSegBtn.cur ? Tok.containerInk : Tok.ink2
+                                font.weight: gmSegBtn.cur ? Font.DemiBold : Font.Medium
+                                Behavior on color { ColorAnimation { duration: Tok.mFast } }
+                            }
+                            MouseArea {
+                                id: segMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onEntered: if (!gmSegBtn.cur) gmSegGlide.track(gmSegBtn)
+                                onExited: gmSegGlide.leave(gmSegBtn)
+                                onClicked: { gmSegGlide.reset(); hub.setGameModeTier(modelData.k) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -754,22 +919,46 @@ Item {
                                 label: "Background"
                                 onClicked: hub.pickArt(false)
                             }
-                            // Launch settings are changed rarely, so they wait behind a button
-                            // instead of covering the art.
+                            // Universal launch options for EVERY launcher (Steam, Heroic, Lutris, Twintail, Prism, Emulators)
                             BannerPill {
                                 id: optionsBtn
-                                visible: hub.selected !== null && hub.selected.source === "steam"
+                                visible: hub.selected !== null
                                 label: "Launch options"
                                 lit: hub.optionsOpen
                                 onClicked: hub.toggleOptions()
                             }
                         }
 
-                        IndText {
-                            visible: !hub.allGames && hub.selected !== null && hub.selected.source !== "steam"
-                            text: "Launch settings for this game are in " + ({ lutris: "Lutris", heroic: "Heroic", twintail: "TwintailLauncher", prism: "Prism Launcher" }[hub.selected ? hub.selected.source : ""] || "its launcher") + "."
-                            sz: Tok.tData
-                            color: Qt.rgba(1, 1, 1, 0.82)
+                        // Compact active launch summary strip (Runner · Collection · MangoHud · RTX)
+                        Row {
+                            visible: !hub.allGames && hub.selected !== null
+                            spacing: 6
+                            Repeater {
+                                model: {
+                                    if (!hub.selected) return [];
+                                    var b = [];
+                                    var srcMap = { steam: "Steam", heroic: "Heroic", lutris: "Lutris", twintail: "Twintail", prism: "Prism", emulator: "RetroArch" };
+                                    b.push(srcMap[hub.selected.source] || hub.selected.source);
+                                    var p = hub.selectedProfile || {};
+                                    if (p.runner) b.push(hub.runnerLabel(p.runner));
+                                    if (hub.selected.collection) b.push(hub.selected.collection);
+                                    if (p.mangohud) b.push("MangoHud");
+                                    else if (p.mh_silent) b.push("Silent FPS");
+                                    if (p.nvidia_prime) b.push("RTX Prime");
+                                    if (p.env && p.env.PROTON_USE_NTSYNC === "1") b.push("NTSync");
+                                    return b;
+                                }
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    height: 22
+                                    width: bdgTxt.implicitWidth + 14
+                                    radius: 11
+                                    color: Qt.rgba(0, 0, 0, 0.52)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.22)
+                                    IndText { id: bdgTxt; anchors.centerIn: parent; text: modelData; sz: Tok.tLabel; color: "white"; font.weight: Font.Medium }
+                                }
+                            }
                         }
                     }
                 }
@@ -986,10 +1175,8 @@ Item {
                 Layout.minimumWidth: hub.recordsWidth
                 Layout.maximumWidth: hub.recordsWidth
                 Layout.fillHeight: true
-                radius: Math.min(18, Tok.r + 4)
-                color: Tok.surface
-                border.width: 1
-                border.color: Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
+                radius: Tok.rPod
+                color: Tok.wellFill
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -1152,15 +1339,14 @@ Item {
         onClicked: hub.closeOptions()
         onWheel: event => event.accepted = true
     }
-    Rectangle {
+    Glass {
         id: optionsCard
+        sheet: true
+        tint: Tok.raised
         visible: hub.optionsOpen
-        width: 300
-        height: optionsBody.implicitHeight + Tok.s4 * 2
-        radius: Tok.rCard
-        color: Tok.raised
-        border.width: 1
-        border.color: Tok.rule
+        width: 370
+        height: Math.min(hub.height - 48, optionsBody.implicitHeight + Tok.s4 * 2)
+        radius: Tok.rDrop
         layer.enabled: visible
         layer.effect: MultiEffect {
             shadowEnabled: true
@@ -1171,53 +1357,138 @@ Item {
         MouseArea { anchors.fill: parent; hoverEnabled: true }
         Keys.onEscapePressed: hub.closeOptions()
 
-        ColumnLayout {
-            id: optionsBody
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
+        Flickable {
+            anchors.fill: parent
             anchors.margins: Tok.s4
-            spacing: Tok.s3
+            contentWidth: width
+            contentHeight: optionsBody.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
 
-            Repeater {
-                model: [
-                    { k: "mangohud", l: "MangoHud", on: !!hub.selectedProfile.mangohud },
-                    { k: "game_mode_on_play", l: "Game mode on play", on: hub.selectedProfile.game_mode_on_play !== false },
-                    { k: "gamemode", l: "gamemoderun", on: hub.selectedProfile.gamemode !== false }
-                ]
-                delegate: RowLayout {
-                    required property var modelData
+            ColumnLayout {
+                id: optionsBody
+                width: parent.width
+                spacing: Tok.s2 + 2
+
+                IndText { text: "Proton / Runner"; sz: Tok.tData; color: Tok.ink2; font.weight: Font.DemiBold }
+                Flow {
                     Layout.fillWidth: true
-                    IndText { text: modelData.l; sz: Tok.tDense; Layout.fillWidth: true }
-                    Toggle {
-                        on: modelData.on
-                        onToggled: {
-                            var patch = {};
-                            patch[modelData.k] = !modelData.on;
-                            hub.patchProfile(patch);
+                    spacing: 4
+                    QuietBtn {
+                        label: "Default"
+                        lit: !(hub.selectedProfile.runner && hub.selectedProfile.runner.length)
+                        onClicked: hub.patchProfile({ runner: "" })
+                    }
+                    Repeater {
+                        model: hub.runners
+                        delegate: QuietBtn {
+                            required property var modelData
+                            label: modelData.name.length > 22 ? (modelData.name.slice(0, 20) + "…") : modelData.name
+                            lit: hub.selectedProfile.runner === modelData.id
+                            onClicked: hub.patchProfile({ runner: modelData.id })
                         }
                     }
                 }
-            }
-            IndRule { Layout.fillWidth: true }
-            IndText { text: "Gamescope"; sz: Tok.tDense }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Tok.s1
+
+                IndRule { Layout.fillWidth: true }
+                IndText { text: "Collection"; sz: Tok.tData; color: Tok.ink2; font.weight: Font.DemiBold }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Repeater {
+                        model: [
+                            { k: "", l: "None" }, { k: "Playing", l: "Playing" },
+                            { k: "Co-op", l: "Co-op" }, { k: "Backlog", l: "Backlog" }, { k: "Completed", l: "Done" }
+                        ]
+                        delegate: QuietBtn {
+                            required property var modelData
+                            label: modelData.l
+                            lit: (hub.selected && (hub.selected.collection || "") === modelData.k)
+                            onClicked: hub.setCollection(modelData.k)
+                        }
+                    }
+                }
+
+                IndRule { Layout.fillWidth: true }
                 Repeater {
                     model: [
-                        { id: "", l: "Off" },
-                        { id: "1080p", l: "1080p full" },
-                        { id: "1080p-windowed", l: "1080p window" }
+                        { k: "mangohud", l: "MangoHud overlay", on: !!hub.selectedProfile.mangohud },
+                        { k: "mh_silent", l: "Silent FPS logging (no HUD)", on: !!hub.selectedProfile.mh_silent },
+                        { k: "game_mode_on_play", l: "Game mode on play", on: hub.selectedProfile.game_mode_on_play !== false },
+                        { k: "gamemode", l: "gamemoderun", on: hub.selectedProfile.gamemode !== false },
+                        { k: "nvidia_prime", l: "NVIDIA Prime (RTX GPU)", on: !!hub.selectedProfile.nvidia_prime },
+                        { k: "nvidia_low_latency", l: "NVIDIA Low Latency & Shader Boost", on: !!hub.selectedProfile.nvidia_low_latency }
                     ]
-                    delegate: QuietBtn {
+                    delegate: RowLayout {
                         required property var modelData
-                        lit: hub.gamescopePresetKey(hub.selectedProfile.gamescope) === modelData.id
-                        label: modelData.l
-                        onClicked: {
-                            var presets = { "": "", "1080p": "-W 1920 -H 1080 -f --",
-                                            "1080p-windowed": "-W 1920 -H 1080 -w 1920 -h 1080 --" };
-                            hub.patchProfile({ gamescope: presets[modelData.id] || "" });
+                        Layout.fillWidth: true
+                        IndText { text: modelData.l; sz: Tok.tDense; Layout.fillWidth: true }
+                        Toggle {
+                            on: modelData.on
+                            onToggled: {
+                                var patch = {};
+                                patch[modelData.k] = !modelData.on;
+                                hub.patchProfile(patch);
+                            }
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: [
+                        { ek: "PROTON_USE_NTSYNC", l: "Proton NTSync (frame pacing)" },
+                        { ek: "PROTON_ENABLE_WAYLAND", l: "Proton Native Wayland" },
+                        { ek: "PROTON_ENABLE_NVAPI", l: "NVIDIA NVAPI / Reflex" },
+                        { ek: "PROTON_DLSS_UPGRADE", l: "DLSS Auto-Upgrade" }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        readonly property bool on: !!(hub.selectedProfile.env && hub.selectedProfile.env[modelData.ek] === "1")
+                        Layout.fillWidth: true
+                        IndText { text: modelData.l; sz: Tok.tDense; Layout.fillWidth: true }
+                        Toggle {
+                            on: parent.on
+                            onToggled: hub.patchEnv(modelData.ek, !parent.on)
+                        }
+                    }
+                }
+
+                IndRule { Layout.fillWidth: true }
+                IndText { text: "Per-game Game Mode tier"; sz: Tok.tData; color: Tok.ink2; font.weight: Font.DemiBold }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Repeater {
+                        model: [{ k: "", l: "Default" }, { k: "off", l: "Off" }, { k: "standard", l: "Standard" }, { k: "ultra", l: "Ultra" }]
+                        delegate: QuietBtn {
+                            required property var modelData
+                            label: modelData.l
+                            lit: (hub.selectedProfile.gm_tier || "") === modelData.k
+                            onClicked: hub.patchProfile({ gm_tier: modelData.k })
+                        }
+                    }
+                }
+
+                IndRule { Layout.fillWidth: true }
+                IndText { text: "Gamescope"; sz: Tok.tData; color: Tok.ink2; font.weight: Font.DemiBold }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Tok.s1
+                    Repeater {
+                        model: [
+                            { id: "", l: "Off" },
+                            { id: "1080p", l: "1080p full" },
+                            { id: "1080p-windowed", l: "1080p window" }
+                        ]
+                        delegate: QuietBtn {
+                            required property var modelData
+                            lit: hub.gamescopePresetKey(hub.selectedProfile.gamescope) === modelData.id
+                            label: modelData.l
+                            onClicked: {
+                                var presets = { "": "", "1080p": "-W 1920 -H 1080 -f --",
+                                                "1080p-windowed": "-W 1920 -H 1080 -w 1920 -h 1080 --" };
+                                hub.patchProfile({ gamescope: presets[modelData.id] || "" });
+                            }
                         }
                     }
                 }

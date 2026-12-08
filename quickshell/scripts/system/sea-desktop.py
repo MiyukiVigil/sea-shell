@@ -28,11 +28,14 @@ arrange with a mouse.
             [--align left|centre|right] [--size small|medium|large]
     --resettle                      move whatever the new wallpaper covers
     --auto off|rescue|arrange       how hard the desktop follows the wallpaper
+    --aware on|off                  object awareness: keep widgets off wallpaper subjects
     --pin ID | --unpin ID           keep one widget where it is, or release it
 
 New items are placed in the calmest spot the wallpaper has left — sea-wallpaper-quiet.py
 has already worked that out and cached it — and failing that, top-left. Positions are
-FRACTIONS of the screen, never pixels; see the note in Desktop.qml.
+FRACTIONS of the screen, never pixels; see the note in Desktop.qml. Object awareness is
+the live half of that promise (drag nudge, keep-clear veil, adaptive grounds); --auto is
+what happens when the wallpaper itself changes.
 """
 
 import json
@@ -119,6 +122,20 @@ def auto_arrange():
     return v if v in AUTO_MODES else "rescue"
 
 
+def object_aware():
+    """Whether the quiet map may move or dress widgets around wallpaper subjects.
+
+    Default on: that is the feature. Off means places and grounds ignore the map — widgets
+    stay exactly where they were put, including over busy parts of the picture.
+    """
+    try:
+        with open(CONF) as fh:
+            v = (json.load(fh) or {}).get("objectAware", True)
+    except Exception:
+        return True
+    return bool(v)
+
+
 def load():
     try:
         with open(CONF) as fh:
@@ -150,7 +167,8 @@ def save(items, allow_empty=False):
             pass
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF), prefix=".desktop-")
     with os.fdopen(fd, "w") as fh:
-        json.dump({"v": 1, "autoArrange": auto_arrange(), "items": items}, fh, indent=2)
+        json.dump({"v": 1, "autoArrange": auto_arrange(),
+                   "objectAware": object_aware(), "items": items}, fh, indent=2)
     os.replace(tmp, CONF)
     return True
 
@@ -173,18 +191,19 @@ def clamp(v, size):
 def place(kind, items):
     """The calmest free spot, in fractions. Falls back to a tidy top-left column."""
     size = DEFAULTS.get(kind, DEFAULTS["clock"])
-    try:
-        with open(QUIET) as fh:
-            q = json.load(fh) or {}
-        gw, gh = q.get("gw") or 96, q.get("gh") or 54
-        for z in zone_list(q.get("zones") or {}, kind):
-            cand = {"x": clamp(z["x"] / gw, size["w"]),
-                    "y": clamp(z["y"] / gh, size["h"]),
-                    "w": size["w"], "h": size["h"]}
-            if not any(overlaps(cand, o) for o in items):
-                return cand["x"], cand["y"]
-    except Exception:
-        pass
+    if object_aware():
+        try:
+            with open(QUIET) as fh:
+                q = json.load(fh) or {}
+            gw, gh = q.get("gw") or 96, q.get("gh") or 54
+            for z in zone_list(q.get("zones") or {}, kind):
+                cand = {"x": clamp(z["x"] / gw, size["w"]),
+                        "y": clamp(z["y"] / gh, size["h"]),
+                        "w": size["w"], "h": size["h"]}
+                if not any(overlaps(cand, o) for o in items):
+                    return cand["x"], cand["y"]
+        except Exception:
+            pass
     y = 0.06
     while any(overlaps({"x": 0.03, "y": y, "w": size["w"], "h": size["h"]}, o)
               for o in items) and y < 0.85:
@@ -408,7 +427,7 @@ def resettle(mode="rescue"):
     """
     q = quiet_map()
     items = load()
-    if q is None or not items or mode == "off":
+    if q is None or not items or mode == "off" or not object_aware():
         return []
     if mode == "tidy":
         moved = compose(q, items)
@@ -561,12 +580,38 @@ def main(argv):
         except Exception:
             j = {"v": 1, "items": []}
         j["autoArrange"] = want
+        if "objectAware" not in j:
+            j["objectAware"] = True
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF), prefix=".desktop-")
         with os.fdopen(fd, "w") as fh:
             json.dump(j, fh, indent=2)
         os.replace(tmp, CONF)
         print("auto-arrange %s" % want)
+        return 0
+    if "--aware" in argv:
+        want = (arg(argv, "--aware") or "").lower()
+        if want in ("1", "true", "yes"):
+            want = "on"
+        if want in ("0", "false", "no"):
+            want = "off"
+        if want not in ("on", "off"):
+            sys.stderr.write("sea-desktop: --aware takes on | off\n")
+            return 2
+        try:
+            with open(CONF) as fh:
+                j = json.load(fh) or {}
+        except Exception:
+            j = {"v": 1, "items": []}
+        j["objectAware"] = want == "on"
+        if "autoArrange" not in j:
+            j["autoArrange"] = "rescue"
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF), prefix=".desktop-")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(j, fh, indent=2)
+        os.replace(tmp, CONF)
+        print("object-aware %s" % want)
         return 0
     if "--pin" in argv or "--unpin" in argv:
         want = "--pin" in argv

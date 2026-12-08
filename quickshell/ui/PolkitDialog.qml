@@ -52,9 +52,9 @@ Scope {
         return "" + (id.displayName || id.name || id.toString());
     }
     readonly property bool asRoot: dlg.who === "root"
-    readonly property color groupFill: Tok.sunken
-    readonly property color groupRule: Tok.alpha(Tok.ink, Tok.light ? 0.085 : 0.11)
-    readonly property color rowHover:  Tok.alpha(Tok.ink, Tok.light ? 0.05 : 0.08)
+    readonly property color groupFill: Tok.wellFill
+    readonly property color groupRule: Tok.hairline
+    readonly property color rowHover:  Tok.podFill
 
     PanelWindow {
         id: win
@@ -76,22 +76,22 @@ Scope {
             Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, Tok.light ? 0.30 : 0.50)
                 MouseArea { anchors.fill: parent } }      // a click outside does not cancel by accident
 
-            // a centred sheet in settings' language, as macOS asks for an administrator: who,
-            // what, the field, then two equal buttons
-            Rectangle {
+            // a centred Tok v2 glass sheet: who, what, password pill, then two stadium buttons
+            Glass {
                 id: card
+                sheet: true
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: dlg.asking ? 0 : 12
                 Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: Tok.reducedMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                 scale: dlg.asking ? 1 : 0.97
                 Behavior on scale { NumberAnimation { duration: Tok.reducedMotion ? 0 : 180; easing.type: Easing.OutCubic } }
-                width: 380; height: body.implicitHeight + 52
-                radius: Tok.rCard + 6; color: Tok.surface
-                border.width: 1; border.color: dlg.groupRule
+                width: 386; height: body.implicitHeight + 52
+                radius: Tok.rDrop
+                layer.enabled: stage.opacity > 0 && stage.opacity < 1
 
                 Column {
                     id: body
-                    x: 26; y: 30; width: parent.width - 52
+                    x: 26; y: 28; width: parent.width - 52
                     spacing: 14
 
                     // who is being asked for: your face, or a shield when it is another account
@@ -99,19 +99,18 @@ Scope {
                         width: parent.width; height: 68
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: 68; height: 68; radius: 34; color: dlg.groupFill
+                            width: 68; height: 68; radius: 34; color: Tok.primaryContainer
                             Text { anchors.centerIn: parent; text: dlg.asRoot ? "shield_person" : "person"
-                                font.family: "Material Symbols Outlined"; font.pixelSize: 32; color: Tok.ink3 }
+                                font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 32; color: Tok.containerInk }
                             Image { id: faceImg; anchors.fill: parent; visible: false
                                 source: !dlg.asRoot && dlg.profile.avatar ? "file://" + dlg.profile.avatar : ""
                                 fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 160 }
                             MultiEffect { anchors.fill: parent; source: faceImg; visible: faceImg.status === Image.Ready
                                 maskEnabled: true; maskSource: faceMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1 }
                             Rectangle { id: faceMask; anchors.fill: parent; radius: 34; visible: false; layer.enabled: true }
-                            // the small lock badge says what kind of prompt this is
                             Rectangle { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: -2
-                                width: 26; height: 26; radius: 13; color: Tok.accent; border.width: 3; border.color: Tok.bg
-                                Text { anchors.centerIn: parent; text: "lock"; font.family: "Material Symbols Outlined"; font.pixelSize: 14; color: Tok.accentInk } }
+                                width: 26; height: 26; radius: 13; color: Tok.accent; border.width: 3; border.color: Tok.surface
+                                Text { anchors.centerIn: parent; text: "lock"; font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 14; color: Tok.accentInk } }
                         }
                     }
                     Column {
@@ -178,7 +177,7 @@ Scope {
                                 visible: !(dlg.flow && dlg.flow.responseVisible)
                                 anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                                 text: show ? "visibility_off" : "visibility"
-                                font.family: "Material Symbols Outlined"; font.pixelSize: 18; color: eyeMa.containsMouse ? Tok.ink : Tok.ink3
+                                font.family: "Material Symbols Rounded"; font.variableAxes: ({ "FILL": 0, "wght": 500 }); font.pixelSize: 18; color: eyeMa.containsMouse ? Tok.ink : Tok.ink3
                                 MouseArea { id: eyeMa; anchors.fill: parent; anchors.margins: -6; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: eye.show = !eye.show }
                             }
